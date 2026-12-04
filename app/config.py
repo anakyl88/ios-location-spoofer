@@ -1,16 +1,27 @@
-"""Central configuration and environment overrides."""
+"""Central configuration and environment overrides (frozen-bundle aware)."""
 
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-STATIC_DIR = BASE_DIR / "static"
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+_MEIPASS = getattr(sys, "_MEIPASS", None)
+RESOURCE_DIR = Path(_MEIPASS) if (IS_FROZEN and _MEIPASS) else BASE_DIR
+
+STATIC_DIR = RESOURCE_DIR / "static"
+SCRIPTS_DIR = RESOURCE_DIR / "scripts"
 
 HOST = os.getenv("SPOOFER_HOST", "0.0.0.0")
 PORT = int(os.getenv("SPOOFER_PORT", "8765"))
-DB_PATH = Path(os.getenv("SPOOFER_DB_PATH", str(BASE_DIR / "data" / "spoofer.db")))
+
+if IS_FROZEN:
+    _default_db = Path(os.getenv("LOCALAPPDATA", str(Path.home()))) / "iOSLocationSpoofer" / "spoofer.db"
+else:
+    _default_db = BASE_DIR / "data" / "spoofer.db"
+DB_PATH = Path(os.getenv("SPOOFER_DB_PATH", str(_default_db)))
 
 DEFAULT_LAT = float(os.getenv("SPOOFER_DEFAULT_LAT", "21.028511"))
 DEFAULT_LON = float(os.getenv("SPOOFER_DEFAULT_LON", "105.804817"))
@@ -28,4 +39,4 @@ NOMINATIM_USER_AGENT = os.getenv(
     "SPOOFER_NOMINATIM_UA",
     "ios-location-spoofer/2.0 (local-dev-tool)",
 )
-
+OSRM_BASE_URL = os.getenv("SPOOFER_OSRM_URL", "https://router.project-osrm.org")

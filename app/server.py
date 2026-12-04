@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 from contextlib import asynccontextmanager
 from typing import Any, Optional
 
@@ -17,6 +19,8 @@ from app.config import (
     DEFAULT_SPEED_MPS,
     NOMINATIM_URL,
     NOMINATIM_USER_AGENT,
+    OSRM_BASE_URL,
+    SCRIPTS_DIR,
     STATIC_DIR,
 )
 from app.coords import normalize_to_wgs84, parse_gpx_bytes
@@ -75,6 +79,11 @@ class FavoriteRequest(BaseModel):
     note: str = ""
 
 
+class DeveloperModeRequest(BaseModel):
+    udid: Optional[str] = None
+    auto_enable: bool = True
+
+
 def create_app(
     manager: Optional[Any] = None,
     store: Optional[SpooferStore] = None,
@@ -98,9 +107,84 @@ def create_app(
     async def list_devices() -> dict[str, Any]:
         try:
             devices = await device_manager.list_devices()
-            return {"devices": devices}
+            return {"devices": devices, "usbmuxd_ok": True, "error": None}
+        except DeviceActionError as exc:
+            return {"devices": [], "usbmuxd_ok": False, "error": str(exc)}
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.get("/api/diagnostics")
+    async def diagnostics(udid: Optional[str] = Query(default=None)) -> dict[str, Any]:
+        return await device_manager.check_environment(udid=udid)
+
+    @app.post("/api/developer-mode")
+    async def developer_mode(req: Optional[DeveloperModeRequest] = None) -> dict[str, Any]:
+        payload = req or DeveloperModeRequest()
+        try:
+            return await device_manager.enable_or_reveal_developer_mode(
+                udid=payload.udid,
+                auto_enable=payload.auto_enable,
+            )
+        except DeviceActionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/driver/install")
+    async def install_apple_driver() -> dict[str, Any]:
+        script_path = SCRIPTS_DIR / "install_apple_driver.ps1"
+        if os.name == "nt" and script_path.is_file():
+            escaped = str(script_path).replace("'", "''")
+            ps_cmd = (
+                "Start-Process powershell -Verb RunAs "
+                f"-ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{escaped}'"
+            )
+            try:
+                subprocess.Popen(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd]
+                )
+                return {
+                    "started": True,
+                    "method": "elevated_script",
+                    "message": "Đã mở trình cài đặt Apple USB Driver (xác nhận UAC trên Windows).",
+                }
+            except OSError as exc:
+                raise HTTPException(status_code=500, detail=f"Không mở được trình cài driver: {exc}") from exc
+        return {
+            "started": False,
+            "method": "manual_url",
+            "url": "https://www.apple.com/itunes/download/win64",
+            "message": "Tải và cài iTunes 64-bit để có Apple Mobile Device Service (usbmuxd).",
+        }
+
+    @app.get("/api/route/osrm")
+    async def route_osrm(
+        start_lat: float = Query(...),
+        start_lon: float = Query(...),
+        end_lat: float = Query(...),
+        end_lon: float = Query(...),
+        profile: str = Query(default="foot"),
+    ) -> dict[str, Any]:
+        clean_profile = profile if profile in {"foot", "bike", "driving"} else "foot"
+        url = (
+            f"{OSRM_BASE_URL.rstrip('/')}/route/v1/{clean_profile}/"
+            f"{start_lon},{start_lat};{end_lon},{end_lat}"
+        )
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(url, params={"overview": "full", "geometries": "geojson"})
+                resp.raise_for_status()
+                data = resp.json()
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"OSRM routing error: {exc}") from exc
+
+        routes = data.get("routes") or []
+        if not routes:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tuyến đường giữa 2 điểm.")
+        coords = routes[0].get("geometry", {}).get("coordinates") or []
+        return {
+            "points": [{"lat": float(pt[1]), "lon": float(pt[0])} for pt in coords],
+            "distance_m": float(routes[0].get("distance", 0.0)),
+            "duration_s": float(routes[0].get("duration", 0.0)),
+        }
 
     @app.get("/api/status")
     async def get_status() -> dict[str, Any]:

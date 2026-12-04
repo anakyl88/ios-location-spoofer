@@ -6,4 +6,5 @@ data/
 .pytest_cache/
 *.db
 .env
-
+build/
+dist/

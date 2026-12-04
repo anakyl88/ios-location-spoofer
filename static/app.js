@@ -9,13 +9,31 @@
     liveMarker: null,
     routeLine: null,
     waypointMarkers: [],
+    activeTileLayer: null,
+  };
+
+  const TILE_LAYERS = {
+    osm: {
+      url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+      attr: "&copy; OpenStreetMap",
+    },
+    sat: {
+      url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      attr: "&copy; Esri World Imagery",
+    },
+    dark: {
+      url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+      attr: "&copy; CARTO",
+    },
   };
 
   const map = L.map("map").setView([21.028511, 105.804817], 14);
-  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 19,
-    attribution: "&copy; OpenStreetMap",
-  }).addTo(map);
+  function setTileLayer(key) {
+    const cfg = TILE_LAYERS[key] || TILE_LAYERS.osm;
+    if (state.activeTileLayer) map.removeLayer(state.activeTileLayer);
+    state.activeTileLayer = L.tileLayer(cfg.url, { maxZoom: 19, attribution: cfg.attr }).addTo(map);
+  }
+  setTileLayer("osm");
 
   state.targetMarker = L.marker([21.028511, 105.804817], { draggable: true }).addTo(map);
   state.liveMarker = L.circleMarker([21.028511, 105.804817], {
@@ -32,7 +50,7 @@
     el.classList.toggle("error", isError);
     el.classList.remove("hidden");
     clearTimeout(showToast._timer);
-    showToast._timer = setTimeout(() => el.classList.add("hidden"), 4200);
+    showToast._timer = setTimeout(() => el.classList.add("hidden"), 4800);
   }
 
   async function api(url, opts = {}) {
@@ -49,6 +67,23 @@
     $("lonInput").value = Number(lon).toFixed(6);
     state.targetMarker.setLatLng([lat, lon]);
     if (pan) map.panTo([lat, lon]);
+  }
+
+  function parseDirectCoordsOrMapsUrl(text) {
+    const s = String(text || "").trim();
+    const pairMatch = s.match(/^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/);
+    if (pairMatch) {
+      const lat = Number(pairMatch[1]);
+      const lon = Number(pairMatch[2]);
+      if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) return { lat, lon };
+    }
+    const gmapsAt = s.match(/@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/);
+    if (gmapsAt) return { lat: Number(gmapsAt[1]), lon: Number(gmapsAt[2]) };
+    const gmaps3d4d = s.match(/!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/);
+    if (gmaps3d4d) return { lat: Number(gmaps3d4d[1]), lon: Number(gmaps3d4d[2]) };
+    const qMatch = s.match(/[?&](?:q|ll)=(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/);
+    if (qMatch) return { lat: Number(qMatch[1]), lon: Number(qMatch[2]) };
+    return null;
   }
 
   state.targetMarker.on("dragend", () => {
@@ -86,6 +121,7 @@
     $("statusDot").classList.toggle("online", online);
     $("connectBtn").classList.toggle("hidden", online);
     $("disconnectBtn").classList.toggle("hidden", !online);
+    $("disconnectKeepBtn").classList.toggle("hidden", !online);
 
     if (online && s.device) {
       $("engineBadge").textContent = `${s.device.name} · iOS ${s.device.ios_version} · ${s.engine}`;
@@ -114,30 +150,73 @@
     }
   }
 
+  function setPill(el, text, cls) {
+    el.textContent = text;
+    el.className = `pill ${cls}`;
+  }
+
+  function renderDevicesDropdown(devices) {
+    const sel = $("deviceSelect");
+    const prev = sel.value;
+    sel.innerHTML = `<option value="">Auto (First USB/LAN)</option>`;
+    (devices || []).forEach((d) => {
+      const opt = document.createElement("option");
+      opt.value = d.udid;
+      const label = d.name ? `${d.name} (iOS ${d.ios_version || "?"})` : d.udid;
+      opt.textContent = `${label} [${(d.connection_types || []).join("/")}]`;
+      sel.appendChild(opt);
+    });
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+      sel.value = prev;
+    }
+  }
+
+  async function refreshDiagnostics() {
+    try {
+      const udid = $("deviceSelect").value || "";
+      const q = udid ? `?udid=${encodeURIComponent(udid)}` : "";
+      const d = await api(`/api/diagnostics${q}`);
+      renderDevicesDropdown(d.devices || []);
+
+      if (d.usbmuxd_ok) {
+        setPill($("pillDriver"), "1. Driver Apple: OK", "ok");
+        $("installDriverBtn").classList.add("hidden");
+      } else {
+        setPill($("pillDriver"), "1. Driver Apple: Thiếu usbmuxd", "err");
+        $("installDriverBtn").classList.remove("hidden");
+      }
+
+      if (!d.device_connected) {
+        setPill($("pillUsb"), "2. iPhone USB: Chưa cắm", "warn");
+        setPill($("pillDevMode"), "3. Developer Mode: Chờ iPhone", "");
+        $("devModeBtn").classList.add("hidden");
+      } else if (!d.paired) {
+        setPill($("pillUsb"), "2. iPhone USB: Chưa nhấn Trust", "warn");
+        setPill($("pillDevMode"), "3. Developer Mode: Chờ Trust", "");
+        $("devModeBtn").classList.add("hidden");
+      } else {
+        const label = d.device?.name ? `${d.device.name} (iOS ${d.device.ios_version || "?"})` : "Đã kết nối";
+        setPill($("pillUsb"), `2. iPhone USB: ${label}`, "ok");
+        if (d.developer_mode === true) {
+          setPill($("pillDevMode"), "3. Developer Mode: Đã BẬT", "ok");
+          $("devModeBtn").classList.add("hidden");
+        } else if (d.developer_mode === false) {
+          setPill($("pillDevMode"), "3. Developer Mode: Đang TẮT", "err");
+          $("devModeBtn").classList.remove("hidden");
+        } else {
+          setPill($("pillDevMode"), "3. Developer Mode: Chưa rõ", "warn");
+          $("devModeBtn").classList.remove("hidden");
+        }
+      }
+      $("diagHint").textContent = d.hint || "";
+    } catch (_) {}
+  }
+
   async function refreshStatus() {
     try {
       const s = await api("/api/status");
       renderStatus(s);
-    } catch (_) {
-      // ignore transient poll errors
-    }
-  }
-
-  async function loadDevices() {
-    try {
-      const data = await api("/api/devices");
-      const sel = $("deviceSelect");
-      sel.innerHTML = `<option value="">Auto (First USB/LAN)</option>`;
-      (data.devices || []).forEach((d) => {
-        const opt = document.createElement("option");
-        opt.value = d.udid;
-        const label = d.name ? `${d.name} (iOS ${d.ios_version || "?"})` : d.udid;
-        opt.textContent = `${label} [${(d.connection_types || []).join("/")}]`;
-        sel.appendChild(opt);
-      });
-    } catch (err) {
-      showToast(err.message, true);
-    }
+    } catch (_) {}
   }
 
   async function loadSaved() {
@@ -216,7 +295,6 @@
     }
   }
 
-  // Tabs
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.onclick = () => {
       document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
@@ -226,7 +304,39 @@
     };
   });
 
-  $("refreshDevicesBtn").onclick = loadDevices;
+  $("tileLayerSelect").onchange = () => setTileLayer($("tileLayerSelect").value);
+  $("refreshDevicesBtn").onclick = refreshDiagnostics;
+
+  $("installDriverBtn").onclick = async () => {
+    try {
+      const res = await api("/api/driver/install", { method: "POST" });
+      if (res.started) {
+        showToast(res.message);
+      } else if (res.url) {
+        window.open(res.url, "_blank");
+        showToast(res.message);
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+
+  $("devModeBtn").onclick = async () => {
+    $("devModeBtn").disabled = true;
+    try {
+      const res = await api("/api/developer-mode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ udid: $("deviceSelect").value || null, auto_enable: true }),
+      });
+      showToast(res.message);
+      refreshDiagnostics();
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      $("devModeBtn").disabled = false;
+    }
+  };
 
   $("connectBtn").onclick = async () => {
     $("connectBtn").disabled = true;
@@ -242,11 +352,26 @@
       });
       renderStatus(s);
       showToast("Kết nối thành công.");
+      refreshDiagnostics();
     } catch (err) {
       showToast(err.message, true);
     } finally {
       $("connectBtn").disabled = false;
       $("connectBtn").textContent = "Connect";
+    }
+  };
+
+  $("disconnectKeepBtn").onclick = async () => {
+    try {
+      const s = await api("/api/disconnect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clear: false }),
+      });
+      renderStatus(s);
+      showToast("Đã ngắt kết nối (giữ vị trí trên iOS 15-16).");
+    } catch (err) {
+      showToast(err.message, true);
     }
   };
 
@@ -306,6 +431,14 @@
   $("searchBtn").onclick = async () => {
     const q = $("searchInput").value.trim();
     if (q.length < 2) return;
+    const direct = parseDirectCoordsOrMapsUrl(q);
+    if (direct) {
+      $("coordSystem").value = "wgs84";
+      $("searchResults").classList.add("hidden");
+      setTarget(direct.lat, direct.lon, true);
+      showToast(`Đã nhận tọa độ ${direct.lat.toFixed(6)}, ${direct.lon.toFixed(6)}.`);
+      return;
+    }
     try {
       const data = await api(`/api/search?q=${encodeURIComponent(q)}`);
       const ul = $("searchResults");
@@ -357,6 +490,37 @@
   $("clearWaypointsBtn").onclick = () => {
     state.waypoints = [];
     renderWaypoints();
+  };
+
+  $("snapOsrmBtn").onclick = async () => {
+    if (state.waypoints.length < 2) {
+      showToast("Chấm ít nhất 2 điểm (đầu & cuối) để bám đường phố.", true);
+      return;
+    }
+    const speed = Number($("speedInput").value);
+    const profile = speed >= 8 ? "driving" : speed >= 3 ? "bike" : "foot";
+    try {
+      const snapped = [];
+      for (let i = 0; i < state.waypoints.length - 1; i += 1) {
+        const a = state.waypoints[i];
+        const b = state.waypoints[i + 1];
+        const res = await api(
+          `/api/route/osrm?start_lat=${a.lat}&start_lon=${a.lon}&end_lat=${b.lat}&end_lon=${b.lon}&profile=${profile}`
+        );
+        const pts = res.points || [];
+        pts.forEach((pt, idx) => {
+          if (i > 0 && idx === 0) return;
+          snapped.push(pt);
+        });
+      }
+      if (snapped.length >= 2) {
+        state.waypoints = snapped;
+        renderWaypoints();
+        showToast(`Đã bám đường phố (${snapped.length} điểm).`);
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    }
   };
 
   document.querySelectorAll(".speed-preset").forEach((b) => {
@@ -436,9 +600,9 @@
     }
   };
 
-  loadDevices();
+  refreshDiagnostics();
   loadSaved();
   refreshStatus();
   setInterval(refreshStatus, 1500);
+  setInterval(refreshDiagnostics, 4000);
 })();
-

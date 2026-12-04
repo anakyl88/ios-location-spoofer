@@ -19,18 +19,34 @@ Bộ công cụ giả lập GPS cho iOS **không cần jailbreak**, gồm 2 ch�
 2. **iPhone**: Bật `Settings -> Privacy & Security -> Developer Mode`, khởi động lại máy, cắm cáp USB và nhấn **Trust**.
 3. **Python >= 3.10**.
 
-### Cài đặt và khởi chạy Web Map Picker
+### Cài đặt và khởi chạy (Desktop App hoặc Web)
+
+**1. Chạy từ mã nguồn (Python >= 3.10):**
 
 ```powershell
 git clone https://github.com/anakyl88/ios-location-spoofer.git
 cd ios-location-spoofer
 python -m venv .venv
-.\.venv\Scripts\pip install -r requirements.txt
-.\.venv\Scripts\python cli.py serve
+.\.venv\Scripts\pip install -r requirements-desktop.txt
+.\.venv\Scripts\python desktop_launcher.py
 ```
 
-- Mở `http://127.0.0.1:8765` trên PC hoặc `http://<IP-LAN-PC>:8765` trên Safari iPhone (cùng Wi-Fi).
-- Hỗ trợ: Teleport, chuyển đổi `WGS-84 / GCJ-02 / BD-09`, Joystick (`WASD` / mũi tên), Random Drift, phát lộ trình / nạp file `.gpx`, Favorites & History (SQLite).
+*(Hoặc chạy chế độ Web/LAN server thuần: `.\.venv\Scripts\python cli.py serve` -> mở `http://127.0.0.1:8765` trên PC hoặc `http://<IP-LAN-PC>:8765` trên Safari iPhone.)*
+
+**2. Tự động kiểm tra trên app (không cần gõ lệnh):**
+- Thanh trạng thái 3 bước tự kiểm tra: **Driver Apple (`usbmuxd`)** -> **iPhone USB / Trust** -> **Developer Mode**.
+- Thiếu driver Apple: bấm **Cài Driver Apple** để tự tải và cài `AppleMobileDeviceSupport64.msi` từ Apple.
+- Chưa bật Developer Mode: bấm **1-Click Hiện/Bật Dev Mode** (`AmfiService`).
+
+**3. Đóng gói file `.exe` / bộ cài `Setup.exe` cho Windows:**
+
+```powershell
+.\scripts\build_windows.ps1
+```
+
+Xuất ra `dist\iOSLocationSpoofer\iOSLocationSpoofer.exe` (và `dist\iOSLocationSpoofer-Setup.exe` nếu máy có cài Inno Setup 6 với [installer.iss](installer/installer.iss)).
+
+- Hỗ trợ: Teleport, dán trực tiếp `lat, lon` hoặc link Google Maps, chuyển đổi `WGS-84 / GCJ-02 / BD-09`, đổi nền bản đồ (OSM / Vệ tinh / Dark), bám đường phố thật (OSRM), Joystick (`WASD` / mũi tên), Random Drift, phát lộ trình / nạp file `.gpx`, Favorites & History (SQLite).
 
 ### Lệnh CLI nhanh
 

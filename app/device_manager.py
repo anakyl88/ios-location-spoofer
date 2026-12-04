@@ -10,7 +10,9 @@ from packaging.version import Version
 from pymobiledevice3 import usbmux
 from pymobiledevice3.exceptions import (
     AlreadyMountedError,
+    ConnectionFailedToUsbmuxdError,
     DeveloperModeIsNotEnabledError,
+    DeviceHasPasscodeSetError,
     DeviceNotFoundError,
     NoDeviceConnectedError,
     PyMobileDevice3Exception,
@@ -18,6 +20,7 @@ from pymobiledevice3.exceptions import (
 )
 from pymobiledevice3.lockdown import create_using_usbmux
 from pymobiledevice3.remote.userspace_tunnel import UserspaceRsdTunnel
+from pymobiledevice3.services.amfi import AmfiService
 from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
 from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
 from pymobiledevice3.services.mobile_image_mounter import auto_mount
@@ -75,7 +78,13 @@ class DeviceManager:
 
     async def list_devices(self) -> list[dict[str, Any]]:
         """Enumerate connected USB/Network iOS devices via usbmuxd."""
-        mux_devices = await usbmux.list_devices()
+        try:
+            mux_devices = await usbmux.list_devices()
+        except (ConnectionFailedToUsbmuxdError, OSError) as exc:
+            raise DeviceActionError(
+                "Chưa cài hoặc chưa chạy Apple Mobile Device Service (usbmuxd)."
+            ) from exc
+
         by_udid: dict[str, dict[str, Any]] = {}
         for dev in mux_devices:
             entry = by_udid.get(dev.serial)
@@ -88,6 +97,7 @@ class DeviceManager:
                     "ios_version": None,
                     "product_type": None,
                     "paired": False,
+                    "developer_mode": None,
                     "error": None,
                 }
             else:
@@ -108,12 +118,121 @@ class DeviceManager:
                     entry["ios_version"] = ld.product_version
                     entry["product_type"] = all_vals.get("ProductType")
                     entry["paired"] = True
+                    if Version(ld.product_version) < Version("16.0"):
+                        entry["developer_mode"] = True
+                    else:
+                        with suppress(Exception):
+                            entry["developer_mode"] = await ld.get_developer_mode_status()
             except PyMobileDevice3Exception as exc:
                 entry["error"] = str(exc)
             except OSError as exc:
                 entry["error"] = str(exc)
 
         return list(by_udid.values())
+
+    async def check_environment(self, udid: Optional[str] = None) -> dict[str, Any]:
+        """Return 3-step onboarding readiness (usbmuxd driver, USB/Trust, Developer Mode)."""
+        try:
+            devices = await self.list_devices()
+        except DeviceActionError:
+            return {
+                "usbmuxd_ok": False,
+                "device_connected": False,
+                "paired": False,
+                "developer_mode": None,
+                "keep_on_unplug_supported": False,
+                "devices": [],
+                "device": None,
+                "hint": "Chưa có Apple USB Driver (usbmuxd). Bấm 'Cài Driver Apple' để tự động cài.",
+            }
+
+        if not devices:
+            return {
+                "usbmuxd_ok": True,
+                "device_connected": False,
+                "paired": False,
+                "developer_mode": None,
+                "keep_on_unplug_supported": False,
+                "devices": [],
+                "device": None,
+                "hint": "Chưa thấy iPhone. Cắm cáp USB, mở khóa màn hình và nhấn Tin cậy (Trust).",
+            }
+
+        target = next((d for d in devices if udid and d["udid"] == udid), devices[0])
+        paired = bool(target.get("paired"))
+        dev_mode = target.get("developer_mode")
+        ios_ver = target.get("ios_version")
+        keep_on_unplug = False
+        if ios_ver:
+            with suppress(Exception):
+                keep_on_unplug = Version(ios_ver) < Version("17.0")
+
+        if not paired:
+            hint = "iPhone chưa xác nhận Tin cậy máy tính. Mở khóa màn hình và nhấn Trust."
+        elif dev_mode is False:
+            hint = "Chế độ nhà phát triển đang TẮT. Bấm '1-Click Hiện/Bật Dev Mode' để mở."
+        elif dev_mode is True:
+            hint = "Sẵn sàng kết nối! Bấm Connect để bắt đầu."
+        else:
+            hint = "Đã nhận thiết bị. Bấm Connect để kiểm tra và mount DDI."
+
+        return {
+            "usbmuxd_ok": True,
+            "device_connected": True,
+            "paired": paired,
+            "developer_mode": dev_mode,
+            "keep_on_unplug_supported": keep_on_unplug,
+            "devices": devices,
+            "device": target,
+            "hint": hint,
+        }
+
+    async def enable_or_reveal_developer_mode(
+        self,
+        udid: Optional[str] = None,
+        auto_enable: bool = True,
+    ) -> dict[str, Any]:
+        """Enable Developer Mode (if no passcode) or reveal the toggle in iOS Settings."""
+        try:
+            async with await create_using_usbmux(serial=udid, autopair=True) as ld:
+                if Version(ld.product_version) < Version("16.0"):
+                    return {
+                        "status": "not_required",
+                        "developer_mode": True,
+                        "message": "iOS dưới 16 không cần bật Developer Mode.",
+                    }
+                if await ld.get_developer_mode_status():
+                    return {
+                        "status": "already_enabled",
+                        "developer_mode": True,
+                        "message": "Chế độ nhà phát triển đã được bật sẵn.",
+                    }
+                if auto_enable:
+                    try:
+                        await AmfiService(ld).enable_developer_mode(enable_post_restart=False)
+                        return {
+                            "status": "enabled_rebooting",
+                            "developer_mode": False,
+                            "message": "Đã kích hoạt Chế độ nhà phát triển, iPhone đang khởi động lại. Mở khóa và xác nhận Bật.",
+                        }
+                    except DeviceHasPasscodeSetError:
+                        pass
+                await AmfiService(ld).reveal_developer_mode_option_in_ui()
+                return {
+                    "status": "revealed",
+                    "developer_mode": False,
+                    "message": "Đã mở ẩn mục Chế độ nhà phát triển. Trên iPhone vào Cài đặt -> Quyền riêng tư & Bảo mật -> Chế độ nhà phát triển để bật.",
+                }
+        except (ConnectionFailedToUsbmuxdError, OSError) as exc:
+            raise DeviceActionError(
+                "Chưa cài hoặc chưa chạy Apple Mobile Device Service (usbmuxd)."
+            ) from exc
+        except (NoDeviceConnectedError, DeviceNotFoundError) as exc:
+            raise DeviceActionError(
+                "Không tìm thấy iPhone qua USB. Hãy cắm cáp, mở khóa và nhấn Trust."
+            ) from exc
+        except PyMobileDevice3Exception as exc:
+            raise DeviceActionError(f"Không thao tác được AMFI Developer Mode: {exc}") from exc
 
     async def connect(
         self,

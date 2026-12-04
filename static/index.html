@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>iOS Location Spoofer v2</title>
+  <title>iOS Location Spoofer</title>
   <link rel="manifest" href="/static/manifest.json" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="stylesheet" href="/static/style.css" />
@@ -29,9 +29,23 @@
         <option value="tunneld">tunneld (127.0.0.1:49151)</option>
       </select>
       <button id="connectBtn" class="btn primary">Connect</button>
+      <button id="disconnectKeepBtn" class="btn secondary hidden" title="Ngắt kết nối nhưng giữ vị trí trên iOS 15-16">Ngắt (Giữ GPS)</button>
       <button id="disconnectBtn" class="btn danger hidden">Disconnect</button>
     </div>
   </header>
+
+  <section class="onboarding-bar">
+    <div class="diag-pills">
+      <span class="pill" id="pillDriver">1. Driver Apple: Đang kiểm tra...</span>
+      <span class="pill" id="pillUsb">2. iPhone USB / Trust: Đang kiểm tra...</span>
+      <span class="pill" id="pillDevMode">3. Developer Mode: Đang kiểm tra...</span>
+    </div>
+    <div class="diag-actions">
+      <button id="installDriverBtn" class="btn secondary hidden">Cài Driver Apple</button>
+      <button id="devModeBtn" class="btn primary hidden">1-Click Hiện/Bật Dev Mode</button>
+      <span id="diagHint" class="diag-hint"></span>
+    </div>
+  </section>
 
   <main class="workspace">
     <aside class="panel">
@@ -43,9 +57,9 @@
 
       <section id="tab-teleport" class="tab-body active">
         <div class="field-group">
-          <label>Tìm địa chỉ (Nominatim)</label>
+          <label>Tìm địa chỉ hoặc dán tọa độ / link Google Maps</label>
           <div class="row">
-            <input id="searchInput" type="text" placeholder="Hà Nội, Tokyo, Apple Park..." />
+            <input id="searchInput" type="text" placeholder="Hà Nội, 21.0285,105.8048, hoặc link Maps..." />
             <button id="searchBtn" class="btn secondary">Tìm</button>
           </div>
           <ul id="searchResults" class="search-list hidden"></ul>
@@ -111,14 +125,15 @@
 
       <section id="tab-route" class="tab-body">
         <div class="hint">
-          Bật chế độ vẽ để click thêm các điểm lộ trình trực tiếp trên bản đồ, hoặc nạp file <code>.gpx</code>.
+          Bật chế độ vẽ để chấm các điểm trên bản đồ, bấm <b>Bám đường phố</b> (nếu cần), hoặc nạp file <code>.gpx</code>.
         </div>
         <div class="row">
           <button id="toggleDrawBtn" class="btn secondary flex-1">Vẽ điểm trên bản đồ: TẮT</button>
           <button id="clearWaypointsBtn" class="btn secondary">Xóa điểm</button>
         </div>
-        <div class="field-group">
-          <label>Điểm lộ trình: <span id="wpCount">0</span></label>
+        <div class="row between">
+          <span class="hint">Điểm lộ trình: <b id="wpCount">0</b></span>
+          <button id="snapOsrmBtn" class="btn secondary" title="Lấy đường đi thực tế giữa điểm đầu và điểm cuối">Bám đường phố (OSRM)</button>
         </div>
         <div class="grid-2">
           <div class="field-group">
@@ -170,6 +185,13 @@
 
     <section class="map-wrap">
       <div id="map"></div>
+      <div class="map-top-right">
+        <select id="tileLayerSelect" title="Chế độ bản đồ">
+          <option value="osm">Bản đồ OSM</option>
+          <option value="sat">Vệ tinh</option>
+          <option value="dark">Nền tối</option>
+        </select>
+      </div>
       <div class="map-overlay" id="currentPosBanner">Chưa gửi tọa độ giả lập</div>
     </section>
   </main>
@@ -178,4 +200,3 @@
   <script src="/static/app.js"></script>
 </body>
 </html>
-

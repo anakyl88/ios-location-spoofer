@@ -30,6 +30,8 @@ class FakeDeviceManager:
 
     def __init__(self) -> None:
         self.connected = False
+        self.usbmuxd_ok = True
+        self.dev_mode = False
         self.current: Optional[tuple[float, float]] = None
         self.calls: list[tuple[str, Any]] = []
         self.route_state = {
@@ -46,6 +48,8 @@ class FakeDeviceManager:
         return self.connected
 
     async def list_devices(self) -> list[dict[str, Any]]:
+        if not self.usbmuxd_ok:
+            raise DeviceActionError("usbmuxd not running")
         return [
             {
                 "udid": "00008130-TESTDEVICE",
@@ -55,9 +59,45 @@ class FakeDeviceManager:
                 "ios_version": "18.3",
                 "product_type": "iPhone17,1",
                 "paired": True,
+                "developer_mode": self.dev_mode,
                 "error": None,
             }
         ]
+
+    async def check_environment(self, udid: Optional[str] = None) -> dict[str, Any]:
+        try:
+            devices = await self.list_devices()
+        except DeviceActionError:
+            return {
+                "usbmuxd_ok": False,
+                "device_connected": False,
+                "paired": False,
+                "developer_mode": None,
+                "keep_on_unplug_supported": False,
+                "devices": [],
+                "device": None,
+                "hint": "Missing usbmuxd",
+            }
+        return {
+            "usbmuxd_ok": True,
+            "device_connected": True,
+            "paired": True,
+            "developer_mode": self.dev_mode,
+            "keep_on_unplug_supported": False,
+            "devices": devices,
+            "device": devices[0],
+            "hint": "Ready" if self.dev_mode else "Enable Developer Mode",
+        }
+
+    async def enable_or_reveal_developer_mode(
+        self,
+        udid: Optional[str] = None,
+        auto_enable: bool = True,
+    ) -> dict[str, Any]:
+        if not self.usbmuxd_ok:
+            raise DeviceActionError("usbmuxd not running")
+        self.calls.append(("developer_mode", (udid, auto_enable)))
+        return {"status": "revealed", "developer_mode": self.dev_mode, "message": "Revealed in UI"}
 
     async def connect(self, udid: Optional[str] = None, mode: str = "auto", **_kwargs: Any) -> dict[str, Any]:
         self.connected = True
@@ -293,12 +333,30 @@ def test_api_end_to_end_with_fake_manager(tmp_path: Path) -> None:
         assert r_disc.status_code == 200
         assert r_disc.json()["connected"] is False
 
+        # Diagnostics & 1-click Developer Mode endpoints.
+        diag = client.get("/api/diagnostics").json()
+        assert diag["usbmuxd_ok"] is True
+        assert diag["developer_mode"] is False
+
+        dev_res = client.post("/api/developer-mode", json={"auto_enable": True})
+        assert dev_res.status_code == 200
+        assert dev_res.json()["status"] == "revealed"
+
+        manager.usbmuxd_ok = False
+        devs_err = client.get("/api/devices").json()
+        assert devs_err["usbmuxd_ok"] is False
+        assert devs_err["devices"] == []
+        diag_err = client.get("/api/diagnostics").json()
+        assert diag_err["usbmuxd_ok"] is False
+
 
 def test_pymobiledevice3_real_imports() -> None:
     """Ensure DeviceManager binds cleanly against installed pymobiledevice3 11.x."""
     from app.device_manager import DeviceManager
+    import desktop_launcher
 
     dm = DeviceManager()
     assert dm.is_connected is False
     assert asyncio.iscoroutinefunction(dm.connect)
+    assert desktop_launcher.main(["--self-test"]) == 0
 

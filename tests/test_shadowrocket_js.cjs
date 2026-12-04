@@ -109,3 +109,4 @@ const resetResp = panel.handleRequest("https://loc.spoofer/api/reset", "POST", "
 assert.equal(JSON.parse(resetResp.body).config.enabled, false);
 
 console.log("ALL SHADOWROCKET JS TESTS PASSED");
+
