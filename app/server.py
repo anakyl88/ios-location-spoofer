@@ -9,10 +9,11 @@ from typing import Any, Optional
 
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from app.cameras import TrafficCameraService
 from app.config import (
     DB_PATH,
     DEFAULT_DRIFT_INTERVAL_S,
@@ -87,10 +88,12 @@ class DeveloperModeRequest(BaseModel):
 def create_app(
     manager: Optional[Any] = None,
     store: Optional[SpooferStore] = None,
+    camera_service: Optional[Any] = None,
 ) -> FastAPI:
-    """Create a FastAPI instance with injectable manager and SQLite store."""
+    """Create a FastAPI instance with injectable manager, SQLite store, and camera service."""
     device_manager = manager or DeviceManager()
     spoofer_store = store or SpooferStore(DB_PATH)
+    cam_service = camera_service or TrafficCameraService()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -340,6 +343,32 @@ def create_app(
             if "lat" in item and "lon" in item
         ]
         return {"results": results}
+
+    @app.get("/api/cameras/scan")
+    async def scan_cameras(
+        lat: float = Query(...),
+        lon: float = Query(...),
+        radius_m: int = Query(default=3000, ge=200, le=15000),
+        limit: int = Query(default=30, ge=1, le=60),
+    ) -> dict[str, Any]:
+        try:
+            return await cam_service.scan_nearby(lat=lat, lon=lon, radius_m=radius_m, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/cameras/hcmc/{cam_id}/frame")
+    async def hcmc_camera_frame(cam_id: str) -> Response:
+        try:
+            img_bytes, media_type = await cam_service.fetch_hcmc_frame(cam_id)
+            return Response(
+                content=img_bytes,
+                media_type=media_type,
+                headers={"Cache-Control": "no-store, max-age=0"},
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Camera snapshot unavailable: {exc}") from exc
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

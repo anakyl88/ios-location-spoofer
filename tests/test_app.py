@@ -9,6 +9,7 @@ from typing import Any, Optional
 import pytest
 from fastapi.testclient import TestClient
 
+from app.cameras import parse_hcmc_ajaxpro_cameras, parse_overpass_webcams
 from app.coords import (
     apply_random_drift,
     bd09_to_wgs84,
@@ -348,6 +349,83 @@ def test_api_end_to_end_with_fake_manager(tmp_path: Path) -> None:
         assert devs_err["devices"] == []
         diag_err = client.get("/api/diagnostics").json()
         assert diag_err["usbmuxd_ok"] is False
+
+
+class FakeCameraService:
+    """In-memory TrafficCameraService stub for API tests."""
+
+    async def scan_nearby(self, lat: float, lon: float, radius_m: int = 3000, limit: int = 30) -> dict[str, Any]:
+        return {
+            "origin": {"lat": lat, "lon": lon},
+            "radius_m": radius_m,
+            "count": 1,
+            "sources": ["hcmc_traffic"],
+            "warnings": [],
+            "cameras": [
+                {
+                    "id": "5a8250cc5058170011f6eaba",
+                    "name": "Lê Văn Việt - Đình Phong Phú 1",
+                    "lat": 10.844549,
+                    "lon": 106.781283,
+                    "distance_m": 250.0,
+                    "angle": 120.0,
+                    "status": "ONLINE",
+                    "source": "hcmc_traffic",
+                    "stream_type": "snapshot",
+                    "snapshot_url": "/api/cameras/hcmc/5a8250cc5058170011f6eaba/frame",
+                    "external_url": "https://giaothong.hochiminhcity.gov.vn/expandcameraplayer/?p=5a8250cc5058170011f6eaba",
+                    "refresh_ms": 2500,
+                }
+            ][:limit],
+        }
+
+    async def fetch_hcmc_frame(self, cam_id: str) -> tuple[bytes, str]:
+        if len(cam_id) != 24:
+            raise ValueError("Invalid HCMC camera id")
+        return b"\xff\xd8\xff\xe0FAKEJPEG", "image/jpeg"
+
+
+def test_camera_parsers_and_api(tmp_path: Path) -> None:
+    raw_ajax = (
+        '{"value":[null,[[{"__type":"VDMS.Sense.Helper.Model.NodeInfo, M","Title":"Cam A",'
+        '"Properties":[{"Name":"CamId","Value":"5a8250cc5058170011f6eaba"},'
+        '{"Name":"DisplayName","Value":"Ngã tư Thủ Đức"},'
+        '{"Name":"LocationSolarGeometry","Value":"{\\"type\\":\\"Point\\",\\"coordinates\\":[106.7765,10.8501]}"},'
+        '{"Name":"Angle","Value":"90"}]},'
+        '{"__type":"VDMS.Sense.Helper.Model.NodeInfo, M","Title":"Bad",'
+        '"Properties":[{"Name":"CamId","Value":"bad_id"}]}],new Ajax.Web.DataTable([],[])]]}'
+    )
+    cams = parse_hcmc_ajaxpro_cameras(raw_ajax, 10.85, 106.77)
+    assert len(cams) == 1
+    assert cams[0]["id"] == "5a8250cc5058170011f6eaba"
+    assert cams[0]["name"] == "Ngã tư Thủ Đức"
+    assert cams[0]["snapshot_url"] == "/api/cameras/hcmc/5a8250cc5058170011f6eaba/frame"
+
+    osm = parse_overpass_webcams(
+        {
+            "elements": [
+                {"type": "node", "id": 1, "lat": 21.0285, "lon": 105.8048, "tags": {"name": "HN Cam", "contact:webcam": "https://example.com/cam"}},
+                {"type": "node", "id": 2, "lat": 21.0, "lon": 105.8, "tags": {"contact:webcam": "javascript:alert(1)"}},
+            ]
+        },
+        21.0285,
+        105.8048,
+    )
+    assert len(osm) == 1
+    assert osm[0]["source"] == "osm_webcam"
+
+    app = create_app(manager=FakeDeviceManager(), store=SpooferStore(tmp_path / "cam.db"), camera_service=FakeCameraService())
+    with TestClient(app) as client:
+        scan = client.get("/api/cameras/scan?lat=10.86&lon=106.77&radius_m=3000")
+        assert scan.status_code == 200
+        assert scan.json()["count"] == 1
+
+        frame_ok = client.get("/api/cameras/hcmc/5a8250cc5058170011f6eaba/frame")
+        assert frame_ok.status_code == 200
+        assert frame_ok.headers["content-type"].startswith("image/jpeg")
+
+        frame_bad = client.get("/api/cameras/hcmc/invalid-id/frame")
+        assert frame_bad.status_code == 400
 
 
 def test_pymobiledevice3_real_imports(monkeypatch: pytest.MonkeyPatch) -> None:
