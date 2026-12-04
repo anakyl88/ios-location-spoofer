@@ -9,7 +9,7 @@ from typing import Any, Optional
 import pytest
 from fastapi.testclient import TestClient
 
-from app.cameras import parse_hcmc_ajaxpro_cameras, parse_overpass_webcams
+from app.cameras import detect_image_mime, parse_hcmc_ajaxpro_cameras, parse_overpass_webcams
 from app.coords import (
     apply_random_drift,
     bd09_to_wgs84,
@@ -354,7 +354,14 @@ def test_api_end_to_end_with_fake_manager(tmp_path: Path) -> None:
 class FakeCameraService:
     """In-memory TrafficCameraService stub for API tests."""
 
-    async def scan_nearby(self, lat: float, lon: float, radius_m: int = 3000, limit: int = 30) -> dict[str, Any]:
+    async def scan_nearby(
+        self,
+        lat: float,
+        lon: float,
+        radius_m: int = 3000,
+        limit: int = 30,
+        only_online: bool = True,
+    ) -> dict[str, Any]:
         return {
             "origin": {"lat": lat, "lon": lon},
             "radius_m": radius_m,
@@ -369,7 +376,8 @@ class FakeCameraService:
                     "lon": 106.781283,
                     "distance_m": 250.0,
                     "angle": 120.0,
-                    "status": "ONLINE",
+                    "status": "UP",
+                    "online": True,
                     "source": "hcmc_traffic",
                     "stream_type": "snapshot",
                     "snapshot_url": "/api/cameras/hcmc/5a8250cc5058170011f6eaba/frame",
@@ -386,20 +394,31 @@ class FakeCameraService:
 
 
 def test_camera_parsers_and_api(tmp_path: Path) -> None:
+    assert detect_image_mime(b"\xff\xd8\xff\xe0abc", "") == "image/jpeg"
+    assert detect_image_mime(b"\x89PNG\r\n\x1a\nabc", "") == "image/png"
+    assert detect_image_mime(b"<html>err</html>", "text/html") is None
+
     raw_ajax = (
         '{"value":[null,[[{"__type":"VDMS.Sense.Helper.Model.NodeInfo, M","Title":"Cam A",'
         '"Properties":[{"Name":"CamId","Value":"5a8250cc5058170011f6eaba"},'
         '{"Name":"DisplayName","Value":"Ngã tư Thủ Đức"},'
+        '{"Name":"CamStatus","Value":"UP"},'
         '{"Name":"LocationSolarGeometry","Value":"{\\"type\\":\\"Point\\",\\"coordinates\\":[106.7765,10.8501]}"},'
         '{"Name":"Angle","Value":"90"}]},'
+        '{"__type":"VDMS.Sense.Helper.Model.NodeInfo, M","Title":"Cam Offline",'
+        '"Properties":[{"Name":"CamId","Value":"5b25a1dcf13cba001124e710"},'
+        '{"Name":"DisplayName","Value":"Offline Cam"},'
+        '{"Name":"CamStatus","Value":"NOT_IMAGE"},'
+        '{"Name":"LocationSolarGeometry","Value":"{\\"type\\":\\"Point\\",\\"coordinates\\":[106.7765,10.8502]}"}]},'
         '{"__type":"VDMS.Sense.Helper.Model.NodeInfo, M","Title":"Bad",'
         '"Properties":[{"Name":"CamId","Value":"bad_id"}]}],new Ajax.Web.DataTable([],[])]]}'
     )
-    cams = parse_hcmc_ajaxpro_cameras(raw_ajax, 10.85, 106.77)
-    assert len(cams) == 1
-    assert cams[0]["id"] == "5a8250cc5058170011f6eaba"
-    assert cams[0]["name"] == "Ngã tư Thủ Đức"
-    assert cams[0]["snapshot_url"] == "/api/cameras/hcmc/5a8250cc5058170011f6eaba/frame"
+    cams_online = parse_hcmc_ajaxpro_cameras(raw_ajax, 10.85, 106.77, only_online=True)
+    assert len(cams_online) == 1
+    assert cams_online[0]["id"] == "5a8250cc5058170011f6eaba"
+    assert cams_online[0]["name"] == "Ngã tư Thủ Đức"
+    assert cams_online[0]["snapshot_url"] == "/api/cameras/hcmc/5a8250cc5058170011f6eaba/frame"
+    assert len(parse_hcmc_ajaxpro_cameras(raw_ajax, 10.85, 106.77, only_online=False)) == 2
 
     osm = parse_overpass_webcams(
         {

@@ -350,9 +350,16 @@ def create_app(
         lon: float = Query(...),
         radius_m: int = Query(default=3000, ge=200, le=15000),
         limit: int = Query(default=30, ge=1, le=60),
+        only_online: bool = Query(default=True),
     ) -> dict[str, Any]:
         try:
-            return await cam_service.scan_nearby(lat=lat, lon=lon, radius_m=radius_m, limit=limit)
+            return await cam_service.scan_nearby(
+                lat=lat,
+                lon=lon,
+                radius_m=radius_m,
+                limit=limit,
+                only_online=only_online,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

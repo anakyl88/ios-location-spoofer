@@ -342,6 +342,9 @@
     if (cam.stream_type === "snapshot" && cam.snapshot_url) {
       $("camToggleLiveBtn").classList.remove("hidden");
       $("camRefreshBtn").classList.remove("hidden");
+      $("camViewerImg").classList.add("hidden");
+      $("camViewerPlaceholder").classList.remove("hidden");
+      $("camViewerPlaceholder").textContent = "Đang tải khung hình trực tiếp...";
       $("camViewerMeta").textContent = `Đang tải · ${formatDistance(cam.distance_m)}`;
       loadNextCameraFrame();
       state.camTimer = setInterval(() => {
@@ -365,10 +368,13 @@
     $("camSummaryText").textContent = `Tìm thấy ${state.cameras.length} camera trong bán kính ${formatDistance(radiusM)}.`;
 
     state.cameras.forEach((cam) => {
+      const markerColor = cam.source === "osm_webcam"
+        ? "#f59e0b"
+        : (cam.status === "UP" ? "#22c55e" : "#22d3ee");
       const marker = L.circleMarker([cam.lat, cam.lon], {
         radius: 7,
-        color: "#06b6d4",
-        fillColor: cam.stream_type === "snapshot" ? "#22d3ee" : "#f59e0b",
+        color: markerColor,
+        fillColor: markerColor,
         fillOpacity: 0.9,
         weight: 2,
       })
@@ -382,7 +388,15 @@
       info.textContent = `${cam.name} · ${formatDistance(cam.distance_m)}`;
       const tag = document.createElement("span");
       tag.className = "cam-tag";
-      tag.textContent = cam.source === "hcmc_traffic" ? "TP.HCM" : "OSM";
+      if (cam.source === "osm_webcam") {
+        tag.textContent = "OSM";
+      } else if (cam.status === "UP") {
+        tag.textContent = "LIVE";
+      } else if (cam.status === "NOT_IMAGE") {
+        tag.textContent = "OFF";
+      } else {
+        tag.textContent = "TP.HCM";
+      }
       li.append(info, tag);
       li.onclick = () => openCameraViewer(cam);
       ul.appendChild(li);
@@ -391,13 +405,14 @@
 
   async function scanCameras(lat, lon, switchToTab = false) {
     const radiusM = Number($("camRadiusSelect")?.value || 3000);
+    const onlyOnline = $("camOnlineOnlyCheck") ? $("camOnlineOnlyCheck").checked : true;
     if (switchToTab) {
       document.querySelector('.tab[data-tab="cameras"]')?.click();
     }
     $("camSummaryText").textContent = "Đang quét camera giao thông quanh điểm...";
     try {
       const data = await api(
-        `/api/cameras/scan?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&radius_m=${radiusM}&limit=30`
+        `/api/cameras/scan?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&radius_m=${radiusM}&limit=30&only_online=${onlyOnline}`
       );
       renderCameras(data.cameras || [], radiusM);
       if (data.count > 0) {

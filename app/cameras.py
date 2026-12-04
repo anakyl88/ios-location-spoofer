@@ -17,6 +17,7 @@ HCMC_PORTAL_BASE = "https://giaothong.hochiminhcity.gov.vn"
 HCMC_MAP_URL = f"{HCMC_PORTAL_BASE}/map.aspx"
 HCMC_AJAXPRO_URL = f"{HCMC_PORTAL_BASE}/ajaxpro/VDMS.Web.Library.AJAX.FolderAjax,VDMS.Web.Library.ashx"
 HCMC_IMAGE_URL = f"{HCMC_PORTAL_BASE}/render/ImageHandler.ashx"
+HCMC_CAMERA_8007_URL = f"{HCMC_PORTAL_BASE}:8007/Render/CameraHandler.ashx"
 HCMC_PLAYER_URL = f"{HCMC_PORTAL_BASE}/expandcameraplayer/"
 OVERPASS_API_URL = "https://overpass-api.de/api/interpreter"
 
@@ -24,6 +25,24 @@ OVERPASS_API_URL = "https://overpass-api.de/api/interpreter"
 def is_in_hcmc_region(lat: float, lon: float) -> bool:
     """Return True if coordinates fall within Greater Ho Chi Minh City bounds."""
     return 10.2 <= lat <= 11.2 and 106.2 <= lon <= 107.2
+
+
+def detect_image_mime(data: bytes, header_ct: str = "") -> Optional[str]:
+    """Identify image MIME type from magic bytes before falling back to Content-Type header."""
+    if not data:
+        return None
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    clean = header_ct.split(";")[0].strip().lower()
+    if clean.startswith("image/"):
+        return clean
+    return None
 
 
 def _extract_props_map(props: list[dict[str, Any]]) -> dict[str, Any]:
@@ -39,6 +58,7 @@ def parse_hcmc_ajaxpro_cameras(
     raw_text: str,
     origin_lat: float,
     origin_lon: float,
+    only_online: bool = True,
 ) -> list[dict[str, Any]]:
     """Parse NodeInfo camera objects from HCMC AjaxPro SearchQueryWithGeoJson response."""
     cam_marker = raw_text.find('"CamId"')
@@ -67,6 +87,11 @@ def parse_hcmc_ajaxpro_cameras(
         props = _extract_props_map(node.get("Properties") or [])
         cam_id = str(props.get("CamId") or "").strip()
         if not HCMC_CAM_ID_RE.match(cam_id) or cam_id in seen_ids:
+            continue
+
+        status = str(props.get("CamStatus") or "ONLINE").strip().upper()
+        is_online = status != "NOT_IMAGE"
+        if only_online and not is_online:
             continue
 
         geom_raw = props.get("LocationSolarGeometry")
@@ -100,7 +125,8 @@ def parse_hcmc_ajaxpro_cameras(
                 "lon": lon,
                 "distance_m": dist_m,
                 "angle": angle,
-                "status": str(props.get("CamStatus") or "ONLINE"),
+                "status": status,
+                "online": is_online,
                 "source": "hcmc_traffic",
                 "stream_type": "snapshot",
                 "snapshot_url": f"/api/cameras/hcmc/{cam_id}/frame",
@@ -156,6 +182,7 @@ def parse_overpass_webcams(
                 "distance_m": round(haversine_meters(origin_lat, origin_lon, lat, lon), 1),
                 "angle": None,
                 "status": "PUBLIC",
+                "online": True,
                 "source": "osm_webcam",
                 "stream_type": "external",
                 "snapshot_url": None,
@@ -198,7 +225,9 @@ class TrafficCameraService:
         lon: float,
         radius_m: int,
         limit: int,
+        only_online: bool = True,
     ) -> list[dict[str, Any]]:
+        upstream_limit = min(200, max(limit * 4, 80)) if only_online else limit
         payload = {
             "path": "/root",
             "isInTree": True,
@@ -208,7 +237,7 @@ class TrafficCameraService:
             "distance": radius_m,
             "detail": True,
             "page": 1,
-            "limit": limit,
+            "limit": upstream_limit,
             "filterQuery": [],
             "sortby": None,
             "returnFields": ["*"],
@@ -228,7 +257,7 @@ class TrafficCameraService:
                 },
             )
             resp.raise_for_status()
-            return parse_hcmc_ajaxpro_cameras(resp.text, lat, lon)
+            return parse_hcmc_ajaxpro_cameras(resp.text, lat, lon, only_online=only_online)
 
     async def _scan_overpass(
         self,
@@ -257,6 +286,7 @@ class TrafficCameraService:
         lon: float,
         radius_m: int = 3000,
         limit: int = 30,
+        only_online: bool = True,
     ) -> dict[str, Any]:
         """Scan public traffic cameras around (lat, lon) within radius_m."""
         lat_f, lon_f = validate_wgs84(lat, lon)
@@ -269,7 +299,13 @@ class TrafficCameraService:
 
         if is_in_hcmc_region(lat_f, lon_f):
             try:
-                hcmc_cams = await self._scan_hcmc(lat_f, lon_f, safe_radius, safe_limit)
+                hcmc_cams = await self._scan_hcmc(
+                    lat_f,
+                    lon_f,
+                    safe_radius,
+                    safe_limit,
+                    only_online=only_online,
+                )
                 cameras.extend(hcmc_cams)
                 sources.append("hcmc_traffic")
             except Exception as exc:
@@ -296,24 +332,36 @@ class TrafficCameraService:
         }
 
     async def fetch_hcmc_frame(self, cam_id: str) -> tuple[bytes, str]:
-        """Fetch the latest live JPEG snapshot for a validated 24-hex HCMC CamId."""
+        """Fetch the latest live snapshot for a validated 24-hex HCMC CamId."""
         clean_id = str(cam_id or "").strip()
         if not HCMC_CAM_ID_RE.match(clean_id):
             raise ValueError(f"Invalid HCMC camera id: {cam_id}")
 
         ts = int(time.time() * 1000)
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
-            resp = await client.get(
-                HCMC_IMAGE_URL,
-                params={"id": clean_id, "t": str(ts)},
-                headers={
-                    "Referer": f"{HCMC_PORTAL_BASE}/",
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-                    "Cache-Control": "no-cache",
-                },
-            )
-            resp.raise_for_status()
-            ct = resp.headers.get("content-type", "").split(";")[0].strip().lower()
-            if not ct.startswith("image/") or not resp.content:
-                raise RuntimeError("Upstream camera did not return a valid image")
-            return resp.content, ct
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+            cookies = await self._ensure_hcmc_cookies(client)
+            headers = {
+                "Referer": HCMC_MAP_URL,
+                "User-Agent": self._BROWSER_UA,
+                "Cache-Control": "no-cache",
+                "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            }
+            candidates = [
+                (HCMC_IMAGE_URL, {"id": clean_id, "t": str(ts)}),
+                (
+                    HCMC_CAMERA_8007_URL,
+                    {"id": clean_id, "bg": "black", "w": "640", "h": "400", "t": str(ts)},
+                ),
+            ]
+            for url, params in candidates:
+                try:
+                    resp = await client.get(url, params=params, cookies=cookies, headers=headers)
+                    if resp.status_code != 200:
+                        continue
+                    mime = detect_image_mime(resp.content, resp.headers.get("content-type", ""))
+                    if mime:
+                        return resp.content, mime
+                except httpx.HTTPError:
+                    continue
+
+        raise RuntimeError("Upstream camera did not return a valid image")
