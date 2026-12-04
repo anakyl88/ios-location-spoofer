@@ -350,13 +350,17 @@ def test_api_end_to_end_with_fake_manager(tmp_path: Path) -> None:
         assert diag_err["usbmuxd_ok"] is False
 
 
-def test_pymobiledevice3_real_imports() -> None:
-    """Ensure DeviceManager binds cleanly against installed pymobiledevice3 11.x."""
+def test_pymobiledevice3_real_imports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ensure DeviceManager and desktop_launcher work even when stdout/stderr are None."""
+    import sys
     from app.device_manager import DeviceManager
     import desktop_launcher
 
     dm = DeviceManager()
     assert dm.is_connected is False
     assert asyncio.iscoroutinefunction(dm.connect)
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
     assert desktop_launcher.main(["--self-test"]) == 0
 

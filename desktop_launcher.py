@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import socket
 import sys
 import tempfile
@@ -17,12 +18,26 @@ import uvicorn
 
 from app.config import STATIC_DIR
 
+_DEVNULL_HANDLES: list[object] = []
+
+
+def _ensure_stdio() -> None:
+    """Ensure sys.stdout/sys.stderr are valid streams when frozen with console=False."""
+    if sys.stdout is None:
+        h = open(os.devnull, "w", encoding="utf-8")
+        _DEVNULL_HANDLES.append(h)
+        sys.stdout = h
+    if sys.stderr is None:
+        h = open(os.devnull, "w", encoding="utf-8")
+        _DEVNULL_HANDLES.append(h)
+        sys.stderr = h
+
 
 def _pick_free_port(host: str, preferred: int) -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         try:
             sock.bind((host, preferred))
-            return preferred
+            return int(sock.getsockname()[1])
         except OSError:
             sock.bind((host, 0))
             return int(sock.getsockname()[1])
@@ -58,6 +73,23 @@ def _run_self_test(out_path: str | None) -> int:
                 store=SpooferStore(Path(tmp) / "selftest.db"),
             )
             assert app.title == "iOS Location Spoofer"
+            port = _pick_free_port("127.0.0.1", 0)
+            cfg = uvicorn.Config(
+                app,
+                host="127.0.0.1",
+                port=port,
+                log_config=None,
+                access_log=False,
+            )
+            server = uvicorn.Server(cfg)
+            thread = threading.Thread(target=server.run, daemon=True)
+            thread.start()
+            try:
+                if not _wait_for_health(port, timeout_s=8.0):
+                    raise RuntimeError("Embedded uvicorn failed /api/health check")
+            finally:
+                server.should_exit = True
+                thread.join(timeout=4.0)
 
         if out_path:
             Path(out_path).write_text("SELF_TEST_OK\n", encoding="utf-8")
@@ -76,6 +108,8 @@ def _run_self_test(out_path: str | None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _ensure_stdio()
+
     parser = argparse.ArgumentParser(prog="iOSLocationSpoofer")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--lan", action="store_true", help="Bind 0.0.0.0 for LAN Safari access.")
@@ -94,7 +128,13 @@ def main(argv: list[str] | None = None) -> int:
 
     from app.server import create_app
 
-    config = uvicorn.Config(create_app(), host=bind_host, port=port, log_level="warning")
+    config = uvicorn.Config(
+        create_app(),
+        host=bind_host,
+        port=port,
+        log_config=None,
+        access_log=False,
+    )
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -131,4 +171,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
