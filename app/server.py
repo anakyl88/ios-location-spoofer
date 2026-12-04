@@ -1,0 +1,271 @@
+"""FastAPI web server and REST API for iOS Location Spoofer."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from typing import Any, Optional
+
+import httpx
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from app.config import (
+    DB_PATH,
+    DEFAULT_DRIFT_INTERVAL_S,
+    DEFAULT_SPEED_MPS,
+    NOMINATIM_URL,
+    NOMINATIM_USER_AGENT,
+    STATIC_DIR,
+)
+from app.coords import normalize_to_wgs84, parse_gpx_bytes
+from app.device_manager import DeviceActionError, DeviceManager
+from app.storage import SpooferStore
+
+
+class ConnectRequest(BaseModel):
+    udid: Optional[str] = None
+    mode: str = "auto"
+    remotepairing_host: Optional[str] = None
+    remotepairing_port: Optional[int] = None
+    skip_mount: bool = False
+
+
+class DisconnectRequest(BaseModel):
+    clear: bool = True
+
+
+class LocationRequest(BaseModel):
+    lat: float
+    lon: float
+    coord_system: str = "wgs84"
+    drift_meters: float = Field(default=0.0, ge=0.0, le=50.0)
+    drift_interval_s: float = Field(default=DEFAULT_DRIFT_INTERVAL_S, ge=0.5, le=60.0)
+    label: str = ""
+
+
+class NudgeRequest(BaseModel):
+    dx_meters: float = Field(ge=-5000.0, le=5000.0)
+    dy_meters: float = Field(ge=-5000.0, le=5000.0)
+
+
+class Waypoint(BaseModel):
+    lat: float
+    lon: float
+
+
+class RouteStartRequest(BaseModel):
+    points: list[Waypoint]
+    coord_system: str = "wgs84"
+    speed_mps: float = Field(default=DEFAULT_SPEED_MPS, gt=0.1, le=200.0)
+    loop: bool = False
+    drift_meters: float = Field(default=0.0, ge=0.0, le=20.0)
+
+
+class RoutePauseRequest(BaseModel):
+    paused: bool
+
+
+class FavoriteRequest(BaseModel):
+    name: str
+    lat: float
+    lon: float
+    coord_system: str = "wgs84"
+    note: str = ""
+
+
+def create_app(
+    manager: Optional[Any] = None,
+    store: Optional[SpooferStore] = None,
+) -> FastAPI:
+    """Create a FastAPI instance with injectable manager and SQLite store."""
+    device_manager = manager or DeviceManager()
+    spoofer_store = store or SpooferStore(DB_PATH)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        await device_manager.disconnect(clear_before_close=True)
+
+    app = FastAPI(title="iOS Location Spoofer", version="2.0.0", lifespan=lifespan)
+
+    @app.get("/api/health")
+    async def health() -> dict[str, Any]:
+        return {"ok": True, "connected": device_manager.is_connected}
+
+    @app.get("/api/devices")
+    async def list_devices() -> dict[str, Any]:
+        try:
+            devices = await device_manager.list_devices()
+            return {"devices": devices}
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.get("/api/status")
+    async def get_status() -> dict[str, Any]:
+        return device_manager.status()
+
+    @app.post("/api/connect")
+    async def connect(req: ConnectRequest) -> dict[str, Any]:
+        try:
+            return await device_manager.connect(
+                udid=req.udid,
+                mode=req.mode,
+                remotepairing_host=req.remotepairing_host,
+                remotepairing_port=req.remotepairing_port,
+                skip_mount=req.skip_mount,
+            )
+        except DeviceActionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/disconnect")
+    async def disconnect(req: Optional[DisconnectRequest] = None) -> dict[str, Any]:
+        clear = req.clear if req is not None else True
+        return await device_manager.disconnect(clear_before_close=clear)
+
+    @app.post("/api/location")
+    async def set_location(req: LocationRequest) -> dict[str, Any]:
+        try:
+            lat, lon = normalize_to_wgs84(req.lat, req.lon, req.coord_system)
+            state = await device_manager.set_location(
+                lat=lat,
+                lon=lon,
+                drift_meters=req.drift_meters,
+                drift_interval_s=req.drift_interval_s,
+            )
+            spoofer_store.add_history(lat=lat, lon=lon, label=req.label)
+            return state
+        except (ValueError, DeviceActionError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/location/nudge")
+    async def nudge_location(req: NudgeRequest) -> dict[str, Any]:
+        try:
+            return await device_manager.nudge(req.dx_meters, req.dy_meters)
+        except (ValueError, DeviceActionError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/location/clear")
+    async def clear_location() -> dict[str, Any]:
+        try:
+            return await device_manager.clear_location()
+        except DeviceActionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/route/start")
+    async def route_start(req: RouteStartRequest) -> dict[str, Any]:
+        try:
+            wgs_points = [
+                normalize_to_wgs84(pt.lat, pt.lon, req.coord_system)
+                for pt in req.points
+            ]
+            return await device_manager.start_route(
+                points=wgs_points,
+                speed_mps=req.speed_mps,
+                loop=req.loop,
+                drift_meters=req.drift_meters,
+            )
+        except (ValueError, DeviceActionError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/route/gpx")
+    async def route_gpx(
+        file: UploadFile = File(...),
+        speed_mps: float = Form(default=DEFAULT_SPEED_MPS),
+        loop: bool = Form(default=False),
+        drift_meters: float = Form(default=0.0),
+    ) -> dict[str, Any]:
+        try:
+            raw = await file.read()
+            parsed = parse_gpx_bytes(raw)
+            pts = [(float(p["lat"]), float(p["lon"])) for p in parsed]
+            if len(pts) == 1:
+                state = await device_manager.set_location(
+                    lat=pts[0][0],
+                    lon=pts[0][1],
+                    drift_meters=drift_meters,
+                )
+            else:
+                state = await device_manager.start_route(
+                    points=pts,
+                    speed_mps=speed_mps,
+                    loop=loop,
+                    drift_meters=drift_meters,
+                )
+            return {**state, "waypoints": parsed}
+        except (ValueError, DeviceActionError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid GPX file: {exc}") from exc
+
+    @app.post("/api/route/pause")
+    async def route_pause(req: RoutePauseRequest) -> dict[str, Any]:
+        try:
+            return await device_manager.pause_route(req.paused)
+        except DeviceActionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/route/stop")
+    async def route_stop() -> dict[str, Any]:
+        return await device_manager.stop_route()
+
+    @app.get("/api/favorites")
+    async def get_favorites() -> dict[str, Any]:
+        return {"favorites": spoofer_store.list_favorites()}
+
+    @app.post("/api/favorites")
+    async def create_favorite(req: FavoriteRequest) -> dict[str, Any]:
+        try:
+            lat, lon = normalize_to_wgs84(req.lat, req.lon, req.coord_system)
+            fav = spoofer_store.add_favorite(req.name, lat, lon, req.note)
+            return {"favorite": fav}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/favorites/{fav_id}")
+    async def remove_favorite(fav_id: int) -> dict[str, Any]:
+        deleted = spoofer_store.delete_favorite(fav_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Favorite not found")
+        return {"deleted": True, "id": fav_id}
+
+    @app.get("/api/history")
+    async def get_history(limit: int = Query(default=30, ge=1, le=200)) -> dict[str, Any]:
+        return {"history": spoofer_store.list_history(limit=limit)}
+
+    @app.get("/api/search")
+    async def search_address(q: str = Query(min_length=2, max_length=200)) -> dict[str, Any]:
+        params = {"q": q, "format": "jsonv2", "limit": "6"}
+        headers = {"User-Agent": NOMINATIM_USER_AGENT}
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.get(NOMINATIM_URL, params=params, headers=headers)
+                resp.raise_for_status()
+                items = resp.json()
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Geocoding error: {exc}") from exc
+
+        results = [
+            {
+                "display_name": item.get("display_name", ""),
+                "lat": float(item["lat"]),
+                "lon": float(item["lon"]),
+            }
+            for item in items
+            if "lat" in item and "lon" in item
+        ]
+        return {"results": results}
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+        @app.get("/", include_in_schema=False)
+        async def root_index() -> FileResponse:
+            return FileResponse(STATIC_DIR / "index.html")
+
+    return app
+
+
+app = create_app()
+

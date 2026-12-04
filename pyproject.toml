@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ios-location-spoofer"
+version = "2.0.0"
+description = "No-jailbreak iOS GPS location spoofer via pymobiledevice3 DVT/RSD userspace tunnel and Web/PWA controller"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pymobiledevice3>=11.0.0",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "httpx>=0.27.0",
+    "python-multipart>=0.0.9",
+    "packaging>=24.0",
+    "pytest>=8.3.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+

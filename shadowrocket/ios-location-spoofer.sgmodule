@@ -1,0 +1,10 @@
+#!name=iOS Location Spoofer (anakyl88)
+#!desc=Giả lập GPS trên iOS qua Shadowrocket (hỗ trợ chọn tọa độ trực tiếp tại https://loc.spoofer). Lưu ý: /clls/wloc yêu cầu Trust Asset Version <= 1013 hoặc Jailbreak.
+#!homepage=https://github.com/anakyl88/ios-location-spoofer
+
+[Script]
+Location Spoofer Panel = type=http-request,pattern=^https?:\/\/loc\.spoofer(?:\/.*)?$,requires-body=1,timeout=15,script-path=https://raw.githubusercontent.com/anakyl88/ios-location-spoofer/main/shadowrocket/location-panel.js
+Location Spoofer WLOC = type=http-response,pattern=^https?:\/\/(?:gs-loc(?:-cn)?\.apple\.com|gsp-ssl\.ls\.apple\.com|bluedot\.is\.autonavi\.com(?:\.gds\.alibabadns\.com)?)\/clls\/wloc,requires-body=1,binary-body-mode=1,max-size=0,timeout=30,script-path=https://raw.githubusercontent.com/anakyl88/ios-location-spoofer/main/shadowrocket/location-spoofer.js,argument=latitude=21.028511&longitude=105.804817&horizontalAccuracy=35&debug=false
+
+[MITM]
+hostname = %APPEND% loc.spoofer, gs-loc.apple.com, gs-loc-cn.apple.com, gsp-ssl.ls.apple.com, bluedot.is.autonavi.com, bluedot.is.autonavi.com.gds.alibabadns.com
