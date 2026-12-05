@@ -13,7 +13,6 @@ for meta_pkg in ("pymobiledevice3", "fastapi", "uvicorn", "pywebview"):
     datas += copy_metadata(meta_pkg, recursive=True)
 binaries = []
 hiddenimports = [
-    "app.cameras",
     "app.config",
     "app.coords",
     "app.device_manager",

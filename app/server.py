@@ -9,11 +9,10 @@ from typing import Any, Optional
 
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.cameras import TrafficCameraService
 from app.config import (
     DB_PATH,
     DEFAULT_DRIFT_INTERVAL_S,
@@ -48,6 +47,7 @@ class LocationRequest(BaseModel):
     drift_meters: float = Field(default=0.0, ge=0.0, le=50.0)
     drift_interval_s: float = Field(default=DEFAULT_DRIFT_INTERVAL_S, ge=0.5, le=60.0)
     label: str = ""
+    note: str = ""
 
 
 class NudgeRequest(BaseModel):
@@ -85,15 +85,18 @@ class DeveloperModeRequest(BaseModel):
     auto_enable: bool = True
 
 
+class HistoryNoteRequest(BaseModel):
+    note: str = ""
+    label: Optional[str] = None
+
+
 def create_app(
     manager: Optional[Any] = None,
     store: Optional[SpooferStore] = None,
-    camera_service: Optional[Any] = None,
 ) -> FastAPI:
-    """Create a FastAPI instance with injectable manager, SQLite store, and camera service."""
+    """Create a FastAPI instance with injectable manager and SQLite store."""
     device_manager = manager or DeviceManager()
     spoofer_store = store or SpooferStore(DB_PATH)
-    cam_service = camera_service or TrafficCameraService()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -221,7 +224,7 @@ def create_app(
                 drift_meters=req.drift_meters,
                 drift_interval_s=req.drift_interval_s,
             )
-            spoofer_store.add_history(lat=lat, lon=lon, label=req.label)
+            spoofer_store.add_history(lat=lat, lon=lon, label=req.label, note=req.note)
             return state
         except (ValueError, DeviceActionError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -321,6 +324,20 @@ def create_app(
     async def get_history(limit: int = Query(default=30, ge=1, le=200)) -> dict[str, Any]:
         return {"history": spoofer_store.list_history(limit=limit)}
 
+    @app.patch("/api/history/{history_id}")
+    async def patch_history_note(history_id: int, req: HistoryNoteRequest) -> dict[str, Any]:
+        item = spoofer_store.update_history_note(history_id, note=req.note, label=req.label)
+        if item is None:
+            raise HTTPException(status_code=404, detail="History entry not found")
+        return {"item": item}
+
+    @app.delete("/api/history/{history_id}")
+    async def remove_history(history_id: int) -> dict[str, Any]:
+        deleted = spoofer_store.delete_history(history_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="History entry not found")
+        return {"deleted": True, "id": history_id}
+
     @app.get("/api/search")
     async def search_address(q: str = Query(min_length=2, max_length=200)) -> dict[str, Any]:
         params = {"q": q, "format": "jsonv2", "limit": "6"}
@@ -343,39 +360,6 @@ def create_app(
             if "lat" in item and "lon" in item
         ]
         return {"results": results}
-
-    @app.get("/api/cameras/scan")
-    async def scan_cameras(
-        lat: float = Query(...),
-        lon: float = Query(...),
-        radius_m: int = Query(default=3000, ge=200, le=15000),
-        limit: int = Query(default=30, ge=1, le=60),
-        only_online: bool = Query(default=True),
-    ) -> dict[str, Any]:
-        try:
-            return await cam_service.scan_nearby(
-                lat=lat,
-                lon=lon,
-                radius_m=radius_m,
-                limit=limit,
-                only_online=only_online,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @app.get("/api/cameras/hcmc/{cam_id}/frame")
-    async def hcmc_camera_frame(cam_id: str) -> Response:
-        try:
-            img_bytes, media_type = await cam_service.fetch_hcmc_frame(cam_id)
-            return Response(
-                content=img_bytes,
-                media_type=media_type,
-                headers={"Cache-Control": "no-store, max-age=0"},
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Camera snapshot unavailable: {exc}") from exc
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 
 def _utc_now_iso() -> str:
@@ -46,10 +46,17 @@ class SpooferStore:
                     lat REAL NOT NULL,
                     lon REAL NOT NULL,
                     label TEXT DEFAULT '',
+                    note TEXT DEFAULT '',
                     created_at TEXT NOT NULL
                 )
                 """
             )
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(history)").fetchall()
+            }
+            if "note" not in cols:
+                conn.execute("ALTER TABLE history ADD COLUMN note TEXT DEFAULT ''")
             conn.commit()
 
     def list_favorites(self) -> list[dict[str, Any]]:
@@ -86,12 +93,20 @@ class SpooferStore:
             conn.commit()
             return cur.rowcount > 0
 
-    def add_history(self, lat: float, lon: float, label: str = "") -> dict[str, Any]:
+    def add_history(
+        self,
+        lat: float,
+        lon: float,
+        label: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
         created_at = _utc_now_iso()
+        clean_label = label.strip()
+        clean_note = note.strip()
         with self._connect() as conn:
             cur = conn.execute(
-                "INSERT INTO history (lat, lon, label, created_at) VALUES (?, ?, ?, ?)",
-                (float(lat), float(lon), label.strip(), created_at),
+                "INSERT INTO history (lat, lon, label, note, created_at) VALUES (?, ?, ?, ?, ?)",
+                (float(lat), float(lon), clean_label, clean_note, created_at),
             )
             conn.commit()
             row_id = int(cur.lastrowid)
@@ -99,7 +114,8 @@ class SpooferStore:
             "id": row_id,
             "lat": float(lat),
             "lon": float(lon),
-            "label": label.strip(),
+            "label": clean_label,
+            "note": clean_note,
             "created_at": created_at,
         }
 
@@ -107,8 +123,40 @@ class SpooferStore:
         safe_limit = max(1, min(200, int(limit)))
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, lat, lon, label, created_at FROM history ORDER BY id DESC LIMIT ?",
+                "SELECT id, lat, lon, label, note, created_at FROM history ORDER BY id DESC LIMIT ?",
                 (safe_limit,),
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def update_history_note(
+        self,
+        history_id: int,
+        note: str,
+        label: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        clean_note = note.strip()
+        with self._connect() as conn:
+            if label is not None:
+                cur = conn.execute(
+                    "UPDATE history SET note = ?, label = ? WHERE id = ?",
+                    (clean_note, label.strip(), int(history_id)),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE history SET note = ? WHERE id = ?",
+                    (clean_note, int(history_id)),
+                )
+            conn.commit()
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT id, lat, lon, label, note, created_at FROM history WHERE id = ?",
+                (int(history_id),),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def delete_history(self, history_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM history WHERE id = ?", (int(history_id),))
+            conn.commit()
+            return cur.rowcount > 0

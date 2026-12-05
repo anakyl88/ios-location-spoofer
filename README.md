@@ -46,7 +46,7 @@ python -m venv .venv
 
 Xuất ra `dist\iOSLocationSpoofer\iOSLocationSpoofer.exe` (và `dist\iOSLocationSpoofer-Setup.exe` nếu máy có cài Inno Setup 6 với [installer.iss](installer/installer.iss)).
 
-- Hỗ trợ: Teleport, dán trực tiếp `lat, lon` hoặc link Google Maps, chuyển đổi `WGS-84 / GCJ-02 / BD-09`, đổi nền bản đồ (OSM / Vệ tinh / Dark), **quét & xem trực tiếp Camera giao thông quanh vị trí** (TP.HCM trực tiếp & webcam công cộng OSM), bám đường phố thật (OSRM), Joystick (`WASD` / mũi tên), Random Drift, phát lộ trình / nạp file `.gpx`, Favorites & History (SQLite).
+- Hỗ trợ: Teleport, dán trực tiếp `lat, lon` hoặc link Google Maps, chuyển đổi `WGS-84 / GCJ-02 / BD-09`, đổi nền bản đồ (OSM / Vệ tinh / Dark), bám đường phố thật (OSRM), Joystick (`WASD` / mũi tên), Random Drift, phát lộ trình / nạp file `.gpx`, Favorites & History kèm ghi chú địa điểm (SQLite).
 
 ### Lệnh CLI nhanh
 

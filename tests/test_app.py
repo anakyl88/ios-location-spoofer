@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from pathlib import Path
 from typing import Any, Optional
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app.cameras import detect_image_mime, parse_hcmc_ajaxpro_cameras, parse_overpass_webcams
 from app.coords import (
     apply_random_drift,
     bd09_to_wgs84,
@@ -248,17 +248,42 @@ def test_parse_gpx_with_and_without_namespace() -> None:
 
 
 def test_sqlite_store(tmp_path: Path) -> None:
-    store = SpooferStore(tmp_path / "test.db")
+    db_file = tmp_path / "test.db"
+    store = SpooferStore(db_file)
     fav = store.add_favorite("Office", 21.0285, 105.8048, "note")
     assert fav["name"] == "Office"
     assert len(store.list_favorites()) == 1
     assert store.delete_favorite(fav["id"]) is True
     assert store.list_favorites() == []
 
-    store.add_history(21.0285, 105.8048, "Hanoi")
+    h1 = store.add_history(21.0285, 105.8048, "Hanoi", "Cổng chính")
     hist = store.list_history()
     assert len(hist) == 1
     assert hist[0]["label"] == "Hanoi"
+    assert hist[0]["note"] == "Cổng chính"
+
+    updated = store.update_history_note(h1["id"], "Cổng phụ")
+    assert updated is not None
+    assert updated["note"] == "Cổng phụ"
+    assert store.update_history_note(999999, "Missing") is None
+
+    assert store.delete_history(h1["id"]) is True
+    assert store.list_history() == []
+
+    # Verify automatic migration on legacy DB missing history.note column.
+    legacy_db = tmp_path / "legacy.db"
+    with sqlite3.connect(legacy_db) as conn:
+        conn.execute(
+            "CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, lat REAL NOT NULL, lon REAL NOT NULL, label TEXT DEFAULT '', created_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO history (lat, lon, label, created_at) VALUES (10.0, 106.0, 'Old', '2026-01-01T00:00:00+00:00')"
+        )
+        conn.commit()
+    migrated = SpooferStore(legacy_db)
+    rows = migrated.list_history()
+    assert len(rows) == 1
+    assert rows[0]["note"] == ""
 
 
 def test_api_end_to_end_with_fake_manager(tmp_path: Path) -> None:
@@ -284,7 +309,7 @@ def test_api_end_to_end_with_fake_manager(tmp_path: Path) -> None:
         g_lat, g_lon = wgs84_to_gcj02(39.9042, 116.4074)
         r_loc = client.post(
             "/api/location",
-            json={"lat": g_lat, "lon": g_lon, "coord_system": "gcj02", "label": "Beijing"},
+            json={"lat": g_lat, "lon": g_lon, "coord_system": "gcj02", "label": "Beijing", "note": "Cửa Bắc"},
         )
         assert r_loc.status_code == 200
         cur = r_loc.json()["current"]
@@ -324,7 +349,19 @@ def test_api_end_to_end_with_fake_manager(tmp_path: Path) -> None:
         assert len(client.get("/api/favorites").json()["favorites"]) == 1
         assert client.delete(f"/api/favorites/{fav_id}").status_code == 200
 
-        assert len(client.get("/api/history").json()["history"]) == 1
+        hist_items = client.get("/api/history").json()["history"]
+        assert len(hist_items) == 1
+        assert hist_items[0]["note"] == "Cửa Bắc"
+
+        hist_id = hist_items[0]["id"]
+        r_patch = client.patch(f"/api/history/{hist_id}", json={"note": "Cổng mới"})
+        assert r_patch.status_code == 200
+        assert r_patch.json()["item"]["note"] == "Cổng mới"
+        assert client.patch("/api/history/999999", json={"note": "x"}).status_code == 404
+
+        assert client.delete(f"/api/history/{hist_id}").status_code == 200
+        assert client.get("/api/history").json()["history"] == []
+        assert client.delete(f"/api/history/{hist_id}").status_code == 404
 
         r_clr = client.post("/api/location/clear")
         assert r_clr.status_code == 200
@@ -349,102 +386,6 @@ def test_api_end_to_end_with_fake_manager(tmp_path: Path) -> None:
         assert devs_err["devices"] == []
         diag_err = client.get("/api/diagnostics").json()
         assert diag_err["usbmuxd_ok"] is False
-
-
-class FakeCameraService:
-    """In-memory TrafficCameraService stub for API tests."""
-
-    async def scan_nearby(
-        self,
-        lat: float,
-        lon: float,
-        radius_m: int = 3000,
-        limit: int = 30,
-        only_online: bool = True,
-    ) -> dict[str, Any]:
-        return {
-            "origin": {"lat": lat, "lon": lon},
-            "radius_m": radius_m,
-            "count": 1,
-            "sources": ["hcmc_traffic"],
-            "warnings": [],
-            "cameras": [
-                {
-                    "id": "5a8250cc5058170011f6eaba",
-                    "name": "Lê Văn Việt - Đình Phong Phú 1",
-                    "lat": 10.844549,
-                    "lon": 106.781283,
-                    "distance_m": 250.0,
-                    "angle": 120.0,
-                    "status": "UP",
-                    "online": True,
-                    "source": "hcmc_traffic",
-                    "stream_type": "snapshot",
-                    "snapshot_url": "/api/cameras/hcmc/5a8250cc5058170011f6eaba/frame",
-                    "external_url": "https://giaothong.hochiminhcity.gov.vn/expandcameraplayer/?p=5a8250cc5058170011f6eaba",
-                    "refresh_ms": 2500,
-                }
-            ][:limit],
-        }
-
-    async def fetch_hcmc_frame(self, cam_id: str) -> tuple[bytes, str]:
-        if len(cam_id) != 24:
-            raise ValueError("Invalid HCMC camera id")
-        return b"\xff\xd8\xff\xe0FAKEJPEG", "image/jpeg"
-
-
-def test_camera_parsers_and_api(tmp_path: Path) -> None:
-    assert detect_image_mime(b"\xff\xd8\xff\xe0abc", "") == "image/jpeg"
-    assert detect_image_mime(b"\x89PNG\r\n\x1a\nabc", "") == "image/png"
-    assert detect_image_mime(b"<html>err</html>", "text/html") is None
-
-    raw_ajax = (
-        '{"value":[null,[[{"__type":"VDMS.Sense.Helper.Model.NodeInfo, M","Title":"Cam A",'
-        '"Properties":[{"Name":"CamId","Value":"5a8250cc5058170011f6eaba"},'
-        '{"Name":"DisplayName","Value":"Ngã tư Thủ Đức"},'
-        '{"Name":"CamStatus","Value":"UP"},'
-        '{"Name":"LocationSolarGeometry","Value":"{\\"type\\":\\"Point\\",\\"coordinates\\":[106.7765,10.8501]}"},'
-        '{"Name":"Angle","Value":"90"}]},'
-        '{"__type":"VDMS.Sense.Helper.Model.NodeInfo, M","Title":"Cam Offline",'
-        '"Properties":[{"Name":"CamId","Value":"5b25a1dcf13cba001124e710"},'
-        '{"Name":"DisplayName","Value":"Offline Cam"},'
-        '{"Name":"CamStatus","Value":"NOT_IMAGE"},'
-        '{"Name":"LocationSolarGeometry","Value":"{\\"type\\":\\"Point\\",\\"coordinates\\":[106.7765,10.8502]}"}]},'
-        '{"__type":"VDMS.Sense.Helper.Model.NodeInfo, M","Title":"Bad",'
-        '"Properties":[{"Name":"CamId","Value":"bad_id"}]}],new Ajax.Web.DataTable([],[])]]}'
-    )
-    cams_online = parse_hcmc_ajaxpro_cameras(raw_ajax, 10.85, 106.77, only_online=True)
-    assert len(cams_online) == 1
-    assert cams_online[0]["id"] == "5a8250cc5058170011f6eaba"
-    assert cams_online[0]["name"] == "Ngã tư Thủ Đức"
-    assert cams_online[0]["snapshot_url"] == "/api/cameras/hcmc/5a8250cc5058170011f6eaba/frame"
-    assert len(parse_hcmc_ajaxpro_cameras(raw_ajax, 10.85, 106.77, only_online=False)) == 2
-
-    osm = parse_overpass_webcams(
-        {
-            "elements": [
-                {"type": "node", "id": 1, "lat": 21.0285, "lon": 105.8048, "tags": {"name": "HN Cam", "contact:webcam": "https://example.com/cam"}},
-                {"type": "node", "id": 2, "lat": 21.0, "lon": 105.8, "tags": {"contact:webcam": "javascript:alert(1)"}},
-            ]
-        },
-        21.0285,
-        105.8048,
-    )
-    assert len(osm) == 1
-    assert osm[0]["source"] == "osm_webcam"
-
-    app = create_app(manager=FakeDeviceManager(), store=SpooferStore(tmp_path / "cam.db"), camera_service=FakeCameraService())
-    with TestClient(app) as client:
-        scan = client.get("/api/cameras/scan?lat=10.86&lon=106.77&radius_m=3000")
-        assert scan.status_code == 200
-        assert scan.json()["count"] == 1
-
-        frame_ok = client.get("/api/cameras/hcmc/5a8250cc5058170011f6eaba/frame")
-        assert frame_ok.status_code == 200
-        assert frame_ok.headers["content-type"].startswith("image/jpeg")
-
-        frame_bad = client.get("/api/cameras/hcmc/invalid-id/frame")
-        assert frame_bad.status_code == 400
 
 
 def test_pymobiledevice3_real_imports(monkeypatch: pytest.MonkeyPatch) -> None:

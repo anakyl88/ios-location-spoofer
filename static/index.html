@@ -52,7 +52,6 @@
       <div class="tabs">
         <button class="tab active" data-tab="teleport">Teleport</button>
         <button class="tab" data-tab="route">Route / GPX</button>
-        <button class="tab" data-tab="cameras">Camera</button>
         <button class="tab" data-tab="saved">Saved</button>
       </div>
 
@@ -92,18 +91,16 @@
           </div>
         </div>
 
+        <div class="field-group">
+          <label>Ghi chú địa điểm (tùy chọn)</label>
+          <input id="locationNoteInput" type="text" placeholder="Ví dụ: Cổng chính, Quán cà phê A..." />
+        </div>
+
         <div class="actions">
           <button id="teleportBtn" class="btn primary full">Teleport tới điểm đã chọn</button>
           <div class="row">
             <button id="clearGpsBtn" class="btn danger flex-1">Reset GPS thật</button>
             <button id="saveFavBtn" class="btn secondary flex-1">Lưu Favorite</button>
-          </div>
-          <div class="row between">
-            <label class="checkbox-row">
-              <input id="autoScanCamCheck" type="checkbox" checked />
-              Tự quét camera khi Teleport
-            </label>
-            <button id="quickScanCamBtn" class="btn secondary">Quét Camera</button>
           </div>
         </div>
 
@@ -177,28 +174,6 @@
         <div class="status-line" id="routeStatusText">Chưa chạy lộ trình.</div>
       </section>
 
-      <section id="tab-cameras" class="tab-body">
-        <div class="hint">
-          Quét camera giao thông công cộng xung quanh tọa độ đang chọn (TP.HCM trực tiếp &amp; webcam công cộng OSM).
-        </div>
-        <div class="row">
-          <select id="camRadiusSelect" class="flex-1">
-            <option value="1000">Bán kính 1 km</option>
-            <option value="3000" selected>Bán kính 3 km</option>
-            <option value="5000">Bán kính 5 km</option>
-            <option value="10000">Bán kính 10 km</option>
-          </select>
-          <button id="scanCamBtn" class="btn primary">Quét Camera</button>
-          <button id="clearCamBtn" class="btn secondary">Ẩn</button>
-        </div>
-        <label class="checkbox-row">
-          <input id="camOnlineOnlyCheck" type="checkbox" checked />
-          Chỉ hiện cam đang hoạt động (ẩn cam mất tín hiệu)
-        </label>
-        <div class="status-line" id="camSummaryText">Chưa quét camera.</div>
-        <ul id="cameraList" class="item-list cam-list"></ul>
-      </section>
-
       <section id="tab-saved" class="tab-body">
         <div class="field-group">
           <label>Favorites</label>
@@ -223,25 +198,6 @@
         </select>
       </div>
       <div class="map-overlay" id="currentPosBanner">Chưa gửi tọa độ giả lập</div>
-      <div id="camViewerCard" class="cam-viewer hidden">
-        <div class="cam-viewer-head">
-          <div class="cam-viewer-title">
-            <strong id="camViewerTitle">Camera</strong>
-            <span id="camViewerMeta" class="cam-viewer-meta"></span>
-          </div>
-          <button id="camCloseBtn" class="btn danger">X</button>
-        </div>
-        <div class="cam-viewer-body">
-          <img id="camViewerImg" alt="Live Traffic Camera" />
-          <div id="camViewerPlaceholder" class="cam-placeholder hidden"></div>
-        </div>
-        <div class="cam-viewer-actions">
-          <button id="camToggleLiveBtn" class="btn secondary">Tạm dừng</button>
-          <button id="camRefreshBtn" class="btn secondary">Làm mới</button>
-          <button id="camTeleportBtn" class="btn primary">Teleport tới cam</button>
-          <a id="camExternalLink" class="btn secondary" target="_blank" rel="noopener">Mở gốc</a>
-        </div>
-      </div>
     </section>
   </main>
 

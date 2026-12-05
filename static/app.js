@@ -10,12 +10,6 @@
     routeLine: null,
     waypointMarkers: [],
     activeTileLayer: null,
-    cameras: [],
-    cameraMarkers: [],
-    selectedCamera: null,
-    camTimer: null,
-    camPaused: false,
-    camFrameCount: 0,
   };
 
   const TILE_LAYERS = {
@@ -254,18 +248,69 @@
       histList.innerHTML = "";
       (histData.history || []).forEach((h) => {
         const li = document.createElement("li");
+        const main = document.createElement("div");
+        main.className = "item-main";
+        const title = document.createElement("span");
+        title.className = "item-title";
         const label = h.label ? `${h.label} · ` : "";
-        li.textContent = `${label}${h.lat.toFixed(5)}, ${h.lon.toFixed(5)}`;
+        title.textContent = `${label}${h.lat.toFixed(5)}, ${h.lon.toFixed(5)}`;
+        main.appendChild(title);
+        if (h.note) {
+          const noteEl = document.createElement("span");
+          noteEl.className = "item-note";
+          noteEl.textContent = `Ghi chú: ${h.note}`;
+          main.appendChild(noteEl);
+        }
         li.onclick = () => {
           setTarget(h.lat, h.lon, true);
-          teleport(h.lat, h.lon, "wgs84", h.label || "");
+          teleport(h.lat, h.lon, "wgs84", h.label || "", h.note || "");
         };
+
+        const actions = document.createElement("div");
+        actions.className = "item-actions";
+
+        const editBtn = document.createElement("button");
+        editBtn.className = "btn secondary";
+        editBtn.textContent = h.note ? "Sửa" : "Ghi chú";
+        editBtn.onclick = async (ev) => {
+          ev.stopPropagation();
+          const newNote = prompt("Ghi chú địa điểm:", h.note || "");
+          if (newNote === null) return;
+          try {
+            await api(`/api/history/${h.id}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ note: newNote }),
+            });
+            loadSaved();
+            showToast("Đã cập nhật ghi chú lịch sử.");
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        };
+
+        const delBtn = document.createElement("button");
+        delBtn.className = "btn danger";
+        delBtn.textContent = "X";
+        delBtn.onclick = async (ev) => {
+          ev.stopPropagation();
+          try {
+            await api(`/api/history/${h.id}`, { method: "DELETE" });
+            loadSaved();
+          } catch (err) {
+            showToast(err.message, true);
+          }
+        };
+
+        actions.append(editBtn, delBtn);
+        li.append(main, actions);
         histList.appendChild(li);
       });
     } catch (_) {}
   }
 
-  async function teleport(lat, lon, coordSystem, label = "") {
+  async function teleport(lat, lon, coordSystem, label = "", note = null) {
+    const finalNote = note !== null ? note : ($("locationNoteInput")?.value || "");
     try {
       const s = await api("/api/location", {
         method: "POST",
@@ -276,153 +321,14 @@
           coord_system: coordSystem,
           drift_meters: Number($("driftSlider").value),
           label,
+          note: finalNote,
         }),
       });
       renderStatus(s);
       loadSaved();
       showToast("Đã cập nhật vị trí GPS.");
-      if ($("autoScanCamCheck")?.checked && s.current) {
-        scanCameras(s.current.lat, s.current.lon, false);
-      }
     } catch (err) {
       showToast(err.message, true);
-    }
-  }
-
-  function formatDistance(m) {
-    return m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${Math.round(m)} m`;
-  }
-
-  function clearCameraMarkers() {
-    state.cameraMarkers.forEach((m) => map.removeLayer(m));
-    state.cameraMarkers = [];
-  }
-
-  function stopCameraTimer() {
-    if (state.camTimer) {
-      clearInterval(state.camTimer);
-      state.camTimer = null;
-    }
-  }
-
-  function loadNextCameraFrame() {
-    const cam = state.selectedCamera;
-    if (!cam || cam.stream_type !== "snapshot" || !cam.snapshot_url) return;
-    const preloader = new Image();
-    const url = `${cam.snapshot_url}?t=${Date.now()}`;
-    preloader.onload = () => {
-      if (!state.selectedCamera || state.selectedCamera.id !== cam.id) return;
-      state.camFrameCount += 1;
-      $("camViewerImg").src = url;
-      $("camViewerImg").classList.remove("hidden");
-      $("camViewerPlaceholder").classList.add("hidden");
-      const now = new Date().toLocaleTimeString("vi-VN");
-      const tag = state.camPaused ? "TẠM DỪNG" : "LIVE";
-      $("camViewerMeta").textContent = `${tag} · ${formatDistance(cam.distance_m)} · ${now} (#${state.camFrameCount})`;
-    };
-    preloader.onerror = () => {
-      if (!state.selectedCamera || state.selectedCamera.id !== cam.id) return;
-      $("camViewerMeta").textContent = `Lỗi tải ảnh cam (${formatDistance(cam.distance_m)})`;
-    };
-    preloader.src = url;
-  }
-
-  function openCameraViewer(cam) {
-    state.selectedCamera = cam;
-    state.camPaused = false;
-    state.camFrameCount = 0;
-    stopCameraTimer();
-
-    $("camViewerCard").classList.remove("hidden");
-    $("camViewerTitle").textContent = cam.name;
-    $("camExternalLink").href = cam.external_url || "#";
-    $("camToggleLiveBtn").textContent = "Tạm dừng";
-    map.panTo([cam.lat, cam.lon]);
-
-    if (cam.stream_type === "snapshot" && cam.snapshot_url) {
-      $("camToggleLiveBtn").classList.remove("hidden");
-      $("camRefreshBtn").classList.remove("hidden");
-      $("camViewerImg").classList.add("hidden");
-      $("camViewerPlaceholder").classList.remove("hidden");
-      $("camViewerPlaceholder").textContent = "Đang tải khung hình trực tiếp...";
-      $("camViewerMeta").textContent = `Đang tải · ${formatDistance(cam.distance_m)}`;
-      loadNextCameraFrame();
-      state.camTimer = setInterval(() => {
-        if (!state.camPaused) loadNextCameraFrame();
-      }, cam.refresh_ms || 2500);
-    } else {
-      $("camToggleLiveBtn").classList.add("hidden");
-      $("camRefreshBtn").classList.add("hidden");
-      $("camViewerImg").classList.add("hidden");
-      $("camViewerPlaceholder").classList.remove("hidden");
-      $("camViewerPlaceholder").textContent = "Nguồn webcam ngoài (OSM). Bấm 'Mở gốc' để xem luồng trực tiếp trên trình duyệt.";
-      $("camViewerMeta").textContent = `OSM Webcam · ${formatDistance(cam.distance_m)}`;
-    }
-  }
-
-  function renderCameras(cameras, radiusM) {
-    clearCameraMarkers();
-    state.cameras = cameras || [];
-    const ul = $("cameraList");
-    ul.innerHTML = "";
-    $("camSummaryText").textContent = `Tìm thấy ${state.cameras.length} camera trong bán kính ${formatDistance(radiusM)}.`;
-
-    state.cameras.forEach((cam) => {
-      const markerColor = cam.source === "osm_webcam"
-        ? "#f59e0b"
-        : (cam.status === "UP" ? "#22c55e" : "#22d3ee");
-      const marker = L.circleMarker([cam.lat, cam.lon], {
-        radius: 7,
-        color: markerColor,
-        fillColor: markerColor,
-        fillOpacity: 0.9,
-        weight: 2,
-      })
-        .bindTooltip(`${cam.name} (${formatDistance(cam.distance_m)})`)
-        .addTo(map);
-      marker.on("click", () => openCameraViewer(cam));
-      state.cameraMarkers.push(marker);
-
-      const li = document.createElement("li");
-      const info = document.createElement("span");
-      info.textContent = `${cam.name} · ${formatDistance(cam.distance_m)}`;
-      const tag = document.createElement("span");
-      tag.className = "cam-tag";
-      if (cam.source === "osm_webcam") {
-        tag.textContent = "OSM";
-      } else if (cam.status === "UP") {
-        tag.textContent = "LIVE";
-      } else if (cam.status === "NOT_IMAGE") {
-        tag.textContent = "OFF";
-      } else {
-        tag.textContent = "TP.HCM";
-      }
-      li.append(info, tag);
-      li.onclick = () => openCameraViewer(cam);
-      ul.appendChild(li);
-    });
-  }
-
-  async function scanCameras(lat, lon, switchToTab = false) {
-    const radiusM = Number($("camRadiusSelect")?.value || 3000);
-    const onlyOnline = $("camOnlineOnlyCheck") ? $("camOnlineOnlyCheck").checked : true;
-    if (switchToTab) {
-      document.querySelector('.tab[data-tab="cameras"]')?.click();
-    }
-    $("camSummaryText").textContent = "Đang quét camera giao thông quanh điểm...";
-    try {
-      const data = await api(
-        `/api/cameras/scan?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&radius_m=${radiusM}&limit=30&only_online=${onlyOnline}`
-      );
-      renderCameras(data.cameras || [], radiusM);
-      if (data.count > 0) {
-        showToast(`Tìm thấy ${data.count} camera quanh vị trí.`);
-      } else if (switchToTab) {
-        showToast("Không thấy camera công cộng trong bán kính này.", true);
-      }
-    } catch (err) {
-      $("camSummaryText").textContent = `Lỗi quét camera: ${err.message}`;
-      if (switchToTab) showToast(err.message, true);
     }
   }
 
@@ -541,42 +447,6 @@
 
   $("teleportBtn").onclick = () => {
     teleport($("latInput").value, $("lonInput").value, $("coordSystem").value);
-  };
-
-  $("quickScanCamBtn").onclick = () => {
-    scanCameras($("latInput").value, $("lonInput").value, true);
-  };
-
-  $("scanCamBtn").onclick = () => {
-    scanCameras($("latInput").value, $("lonInput").value, false);
-  };
-
-  $("clearCamBtn").onclick = () => {
-    clearCameraMarkers();
-    $("cameraList").innerHTML = "";
-    $("camSummaryText").textContent = "Đã ẩn danh sách camera.";
-  };
-
-  $("camCloseBtn").onclick = () => {
-    stopCameraTimer();
-    state.selectedCamera = null;
-    $("camViewerCard").classList.add("hidden");
-  };
-
-  $("camToggleLiveBtn").onclick = () => {
-    state.camPaused = !state.camPaused;
-    $("camToggleLiveBtn").textContent = state.camPaused ? "Tiếp tục" : "Tạm dừng";
-    if (!state.camPaused) loadNextCameraFrame();
-  };
-
-  $("camRefreshBtn").onclick = loadNextCameraFrame;
-
-  $("camTeleportBtn").onclick = () => {
-    if (!state.selectedCamera) return;
-    const c = state.selectedCamera;
-    $("coordSystem").value = "wgs84";
-    setTarget(c.lat, c.lon, true);
-    teleport(c.lat, c.lon, "wgs84", c.name);
   };
 
   $("clearGpsBtn").onclick = async () => {
