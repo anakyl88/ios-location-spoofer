@@ -13,9 +13,25 @@
   };
 
   const TILE_LAYERS = {
+    google: {
+      url: "https://mt{s}.google.com/vt/lyrs=m&hl=vi&x={x}&y={y}&z={z}",
+      attr: "&copy; Google Maps",
+      subdomains: ["0", "1", "2", "3"],
+    },
+    google_sat: {
+      url: "https://mt{s}.google.com/vt/lyrs=y&hl=vi&x={x}&y={y}&z={z}",
+      attr: "&copy; Google Hybrid",
+      subdomains: ["0", "1", "2", "3"],
+    },
+    carto: {
+      url: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
+      attr: "&copy; CARTO",
+      subdomains: "abcd",
+    },
     osm: {
       url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
       attr: "&copy; OpenStreetMap",
+      subdomains: "abc",
     },
     sat: {
       url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
@@ -24,16 +40,46 @@
     dark: {
       url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
       attr: "&copy; CARTO",
+      subdomains: "abcd",
     },
   };
 
+  const FALLBACK_CHAIN = ["google", "carto", "sat", "dark"];
+
   const map = L.map("map").setView([21.028511, 105.804817], 14);
-  function setTileLayer(key) {
-    const cfg = TILE_LAYERS[key] || TILE_LAYERS.osm;
+  function setTileLayer(key, isFallback = false) {
+    const chosenKey = TILE_LAYERS[key] ? key : "google";
+    const cfg = TILE_LAYERS[chosenKey];
     if (state.activeTileLayer) map.removeLayer(state.activeTileLayer);
-    state.activeTileLayer = L.tileLayer(cfg.url, { maxZoom: 19, attribution: cfg.attr }).addTo(map);
+    const opts = { maxZoom: 20, attribution: cfg.attr };
+    if (cfg.subdomains) opts.subdomains = cfg.subdomains;
+
+    const layer = L.tileLayer(cfg.url, opts);
+    let loadedCount = 0;
+    let errCount = 0;
+    let switched = false;
+    layer.on("tileload", () => {
+      loadedCount += 1;
+    });
+    layer.on("tileerror", () => {
+      errCount += 1;
+      if (!switched && loadedCount === 0 && errCount >= 4) {
+        switched = true;
+        const nextIdx = FALLBACK_CHAIN.indexOf(chosenKey) + 1;
+        const nextKey = FALLBACK_CHAIN[nextIdx] || (chosenKey === "osm" ? "google" : null);
+        if (nextKey && nextKey !== chosenKey) {
+          $("tileLayerSelect").value = nextKey;
+          setTileLayer(nextKey, true);
+          if (!isFallback) {
+            showToast(`Nguồn bản đồ ${chosenKey} không tải được, tự chuyển sang ${nextKey}.`);
+          }
+        }
+      }
+    });
+
+    state.activeTileLayer = layer.addTo(map);
   }
-  setTileLayer("osm");
+  setTileLayer("google");
 
   state.targetMarker = L.marker([21.028511, 105.804817], { draggable: true }).addTo(map);
   state.liveMarker = L.circleMarker([21.028511, 105.804817], {
