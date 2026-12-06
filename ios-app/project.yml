@@ -1,0 +1,31 @@
+name: iOSLocationSpoofer
+options:
+  bundleIdPrefix: com.anakyl88
+  deploymentTarget:
+    iOS: "15.0"
+targets:
+  iOSLocationSpoofer:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Resources/web
+        type: folder
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.anakyl88.ioslocationspoofer
+        PRODUCT_NAME: iOSLocationSpoofer
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/LocSimPrivateHeaders.h
+        CODE_SIGN_ENTITLEMENTS: entitlements.plist
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        TARGETED_DEVICE_FAMILY: "1,2"
+    dependencies:
+      - sdk: CoreLocation.framework
+      - sdk: WebKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: UIKit.framework

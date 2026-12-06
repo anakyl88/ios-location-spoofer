@@ -1,0 +1,55 @@
+name: Build iOS TrollStore TIPA/IPA
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "ios-app/**"
+      - ".github/workflows/build-ios.yml"
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen and ldid
+        run: brew install xcodegen ldid
+
+      - name: Generate Xcode project
+        working-directory: ios-app
+        run: xcodegen generate
+
+      - name: Build unsigned Release iOS app
+        working-directory: ios-app
+        run: |
+          xcodebuild \
+            -project iOSLocationSpoofer.xcodeproj \
+            -scheme iOSLocationSpoofer \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package .tipa and .ipa with TrollStore entitlements
+        run: |
+          rm -rf dist_ios
+          mkdir -p dist_ios/Payload
+          cp -r ios-app/build/Build/Products/Release-iphoneos/iOSLocationSpoofer.app dist_ios/Payload/
+          ldid -Sios-app/entitlements.plist dist_ios/Payload/iOSLocationSpoofer.app/iOSLocationSpoofer
+          (cd dist_ios && zip -qr ../iOSLocationSpoofer.tipa Payload)
+          cp iOSLocationSpoofer.tipa iOSLocationSpoofer.ipa
+
+      - name: Upload TIPA and IPA artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: iOSLocationSpoofer-iOS
+          path: |
+            iOSLocationSpoofer.tipa
+            iOSLocationSpoofer.ipa

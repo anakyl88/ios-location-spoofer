@@ -4,7 +4,8 @@ Bộ công cụ giả lập GPS cho iOS **không cần jailbreak**, gồm 2 ch�
 
 | Chế độ | Cơ chế | Hỗ trợ iOS | Ghi chú |
 |---|---|---|---|
-| **DVT/RSD Userspace Tunnel** *(Khuyên dùng)* | Apple Developer Location Simulation (`pymobiledevice3`) + Web/PWA Map Picker | iOS 15 – 26+ (mọi Trust Asset Version) | Chạy qua USB hoặc Wi-Fi RemotePairing, không cần quyền Admin |
+| **DVT/RSD Userspace Tunnel** *(PC/Mac)* | Apple Developer Location Simulation (`pymobiledevice3`) + Web/Desktop Map Picker | iOS 15 – 26+ (mọi Trust Asset Version) | Chạy qua USB hoặc Wi-Fi RemotePairing, không cần quyền Admin |
+| **App iOS độc lập (`.tipa` / `.ipa`)** | `CLSimulationManager` + `WKWebView` (cài qua TrollStore) | iOS 15.0 – 16.6.1 (hỗ trợ TrollStore) | Chạy thẳng trên iPhone (4G/Wi-Fi), không cần PC hay VPN, tự build qua GitHub Actions |
 | **Shadowrocket Module** | MITM `/clls/wloc` + Web Picker tại `https://loc.spoofer` | Chỉ máy **Trust Asset Version <= 1013** hoặc đã **Jailbreak** | Nhập thẳng bằng link raw GitHub trong Shadowrocket |
 
 > ⚠️ **Lưu ý quan trọng về Shadowrocket & `gs-loc.apple.com`:**
@@ -56,6 +57,17 @@ Xuất ra `dist\iOSLocationSpoofer\iOSLocationSpoofer.exe` (và `dist\iOSLocatio
 .\.venv\Scripts\python cli.py gpx route.gpx --speed 1.4 --loop
 .\.venv\Scripts\python cli.py clear
 ```
+
+---
+
+## Chế độ 3: App iOS độc lập `.tipa` / `.ipa` cho TrollStore (Không cần PC)
+
+Mã nguồn app iOS nằm trong `ios-app/` (SwiftUI + `WKWebView` + `CLSimulationManager`), giữ nguyên giao diện Google Maps, OSRM, GPX, Favorites và **Lịch sử kèm ghi chú địa điểm**.
+
+### Lấy file `.tipa` tự động qua GitHub Actions
+1. Push nhánh `main` lên GitHub (`git push`).
+2. Vào tab **Actions** trên GitHub -> chọn workflow **Build iOS TrollStore TIPA/IPA** (tự chạy khi push hoặc bấm **Run workflow**).
+3. Tải artifact **`iOSLocationSpoofer-iOS`** -> giải nén lấy **`iOSLocationSpoofer.tipa`** -> mở trong **TrollStore** trên iPhone để cài vĩnh viễn.
 
 ---
 

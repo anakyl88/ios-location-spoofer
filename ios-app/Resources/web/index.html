@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>LocSpoofer</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="statusDot"></span>
+      <strong>LocSpoofer</strong>
+      <span class="badge" id="engineBadge">Sẵn sàng</span>
+    </div>
+    <button id="topResetBtn" class="btn danger small">Reset GPS</button>
+  </header>
+
+  <main class="workspace">
+    <section class="map-wrap">
+      <div id="map"></div>
+      <div class="map-top-right">
+        <select id="tileLayerSelect" title="Chế độ bản đồ">
+          <option value="google" selected>Google Maps</option>
+          <option value="google_sat">Google Vệ tinh</option>
+          <option value="carto">Carto Voyager</option>
+          <option value="dark">Nền tối</option>
+          <option value="sat">Vệ tinh (Esri)</option>
+          <option value="osm">OpenStreetMap</option>
+        </select>
+      </div>
+      <div class="map-overlay" id="currentPosBanner">Chưa giả lập GPS</div>
+    </section>
+
+    <aside class="panel">
+      <div class="tabs">
+        <button class="tab active" data-tab="teleport">Teleport</button>
+        <button class="tab" data-tab="route">Lộ trình</button>
+        <button class="tab" data-tab="saved">Đã lưu</button>
+      </div>
+
+      <section id="tab-teleport" class="tab-body active">
+        <div class="field-group">
+          <label>Tìm địa chỉ hoặc dán tọa độ / link Google Maps</label>
+          <div class="row">
+            <input id="searchInput" type="text" placeholder="Hà Nội, 21.0285,105.8048, link Maps..." />
+            <button id="searchBtn" class="btn secondary">Tìm</button>
+          </div>
+          <ul id="searchResults" class="search-list hidden"></ul>
+        </div>
+
+        <div class="grid-2">
+          <div class="field-group">
+            <label>Latitude</label>
+            <input id="latInput" type="number" step="0.000001" value="21.028511" />
+          </div>
+          <div class="field-group">
+            <label>Longitude</label>
+            <input id="lonInput" type="number" step="0.000001" value="105.804817" />
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field-group">
+            <label>Hệ tọa độ</label>
+            <select id="coordSystem">
+              <option value="wgs84">WGS-84 (GPS / Google / Apple)</option>
+              <option value="gcj02">GCJ-02 (Gaode / AMap)</option>
+              <option value="bd09">BD-09 (Baidu)</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label>Drift ngẫu nhiên: <span id="driftVal">1.8</span>m</label>
+            <input id="driftSlider" type="range" min="0" max="10" step="0.2" value="1.8" />
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label>Ghi chú địa điểm (tùy chọn)</label>
+          <input id="locationNoteInput" type="text" placeholder="Ví dụ: Cổng chính, Quán cà phê A..." />
+        </div>
+
+        <div class="actions">
+          <button id="teleportBtn" class="btn primary full">Teleport tới điểm đã chọn</button>
+          <div class="row">
+            <button id="clearGpsBtn" class="btn danger flex-1">Reset GPS thật</button>
+            <button id="saveFavBtn" class="btn secondary flex-1">Lưu Favorite</button>
+          </div>
+        </div>
+
+        <div class="joystick-box">
+          <div class="row between">
+            <label>Joystick di chuyển</label>
+            <select id="stepMeters">
+              <option value="5">5 m</option>
+              <option value="15" selected>15 m</option>
+              <option value="50">50 m</option>
+              <option value="200">200 m</option>
+            </select>
+          </div>
+          <div class="dpad">
+            <span></span>
+            <button class="btn secondary dir" data-dx="0" data-dy="1">N ↑</button>
+            <span></span>
+            <button class="btn secondary dir" data-dx="-1" data-dy="0">W ←</button>
+            <span class="center-dot">GPS</span>
+            <button class="btn secondary dir" data-dx="1" data-dy="0">E →</button>
+            <span></span>
+            <button class="btn secondary dir" data-dx="0" data-dy="-1">S ↓</button>
+            <span></span>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-route" class="tab-body">
+        <div class="hint">
+          Bật vẽ điểm để chạm chọn các điểm trên bản đồ, bấm <b>Bám đường phố</b> hoặc nạp file <code>.gpx</code>.
+        </div>
+        <div class="row">
+          <button id="toggleDrawBtn" class="btn secondary flex-1">Vẽ điểm: TẮT</button>
+          <button id="clearWaypointsBtn" class="btn secondary">Xóa điểm</button>
+        </div>
+        <div class="row between">
+          <span class="hint">Điểm: <b id="wpCount">0</b></span>
+          <button id="snapOsrmBtn" class="btn secondary">Bám đường phố (OSRM)</button>
+        </div>
+        <div class="grid-2">
+          <div class="field-group">
+            <label>Tốc độ (m/s)</label>
+            <input id="speedInput" type="number" step="0.1" min="0.2" max="200" value="1.4" />
+          </div>
+          <div class="field-group">
+            <label>Preset</label>
+            <div class="row">
+              <button class="btn secondary speed-preset" data-speed="1.4">Bộ</button>
+              <button class="btn secondary speed-preset" data-speed="5">Đạp</button>
+              <button class="btn secondary speed-preset" data-speed="14">Ô tô</button>
+            </div>
+          </div>
+        </div>
+        <label class="checkbox-row">
+          <input id="loopRouteCheck" type="checkbox" />
+          Lặp lại lộ trình liên tục
+        </label>
+        <div class="row">
+          <button id="startRouteBtn" class="btn primary flex-1">Chạy</button>
+          <button id="pauseRouteBtn" class="btn secondary">Tạm dừng</button>
+          <button id="stopRouteBtn" class="btn danger">Dừng</button>
+        </div>
+        <hr />
+        <div class="field-group">
+          <label>Nạp file GPX</label>
+          <div class="row">
+            <input id="gpxFileInput" type="file" accept=".gpx,application/gpx+xml" class="flex-1" />
+            <button id="uploadGpxBtn" class="btn primary">Chạy GPX</button>
+          </div>
+        </div>
+        <div class="status-line" id="routeStatusText">Chưa chạy lộ trình.</div>
+      </section>
+
+      <section id="tab-saved" class="tab-body">
+        <div class="field-group">
+          <label>Favorites</label>
+          <ul id="favoritesList" class="item-list"></ul>
+        </div>
+        <div class="field-group">
+          <label>Lịch sử gần đây</label>
+          <ul id="historyList" class="item-list"></ul>
+        </div>
+      </section>
+
+      <div id="toast" class="toast hidden"></div>
+    </aside>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
