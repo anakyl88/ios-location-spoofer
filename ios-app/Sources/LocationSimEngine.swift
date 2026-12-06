@@ -5,6 +5,8 @@ final class LocationSimEngine {
     private let simManager = CLSimulationManager()
     private let earthRadiusM = 6_371_000.0
     private let routeTickSeconds = 0.5
+    private let orbitRadiusMeters = 12.0
+    private let orbitTicksPerPoint = 12
 
     private var active = false
     private var currentCoord: (lat: Double, lon: Double)?
@@ -14,14 +16,25 @@ final class LocationSimEngine {
 
     private var driftTimer: Timer?
     private var routeTimer: Timer?
+    private var routeName: String = "Route"
     private var routePoints: [(lat: Double, lon: Double)] = []
     private var routeSegIndex: Int = 0
-    private var routeStep: Int = 0
-    private var routeSegSteps: Int = 1
+    private var routeStep: Double = 0.0
+    private var routeSegSteps: Double = 1.0
     private var routeSpeedMps: Double = 1.4
     private var routeLoop: Bool = false
     private var routePaused: Bool = false
     private var routeActive: Bool = false
+
+    private var routeExecutionStyle: String = "point_to_point"
+    private var routeLoopMode: String = "continuous"
+    private var routeStopAfterArrivalSec: Double = 0.0
+    private var routeSpeedMode: String = "constant"
+
+    private var dwellRemainingTicks: Int = 0
+    private var orbitTick: Int = 0
+    private var routeTickCount: Int = 0
+    private var returningToStart: Bool = false
 
     var onStatusChange: (([String: Any]) -> Void)?
 
@@ -29,6 +42,9 @@ final class LocationSimEngine {
         stopTimers()
         routeActive = false
         routePaused = false
+        returningToStart = false
+        dwellRemainingTicks = 0
+        orbitTick = 0
 
         let safeDrift = max(0.0, min(50.0, driftMeters))
         let safeInterval = max(0.5, min(60.0, driftInterval))
@@ -54,26 +70,47 @@ final class LocationSimEngine {
 
     func nudge(dxEastMeters: Double, dyNorthMeters: Double) throws {
         guard let base = anchorCoord ?? currentCoord else {
-            throw NSError(domain: "LocSpoofer", code: 1, userInfo: [NSLocalizedDescriptionKey: "Chưa có tọa độ hiện tại để dịch chuyển. Hãy Teleport một điểm trước."])
+            throw NSError(domain: "LocSpoofer", code: 1, userInfo: [NSLocalizedDescriptionKey: "Chưa có tọa độ hiện tại để dịch chuyển. Hãy Đặt vị trí trước."])
         }
         let next = offsetLatLon(lat: base.lat, lon: base.lon, dxEastM: dxEastMeters, dyNorthM: dyNorthMeters)
         setLocation(lat: next.lat, lon: next.lon, driftMeters: driftMeters, driftInterval: driftIntervalSeconds)
     }
 
-    func startRoute(points: [(lat: Double, lon: Double)], speedMps: Double, loop: Bool, driftMeters: Double) throws {
+    func startRoute(
+        points: [(lat: Double, lon: Double)],
+        speedMps: Double,
+        loop: Bool,
+        driftMeters: Double,
+        name: String = "Route",
+        executionStyle: String = "point_to_point",
+        loopMode: String = "continuous",
+        stopAfterArrivalSec: Double = 0.0,
+        speedMode: String = "constant"
+    ) throws {
         guard points.count >= 2 else {
             throw NSError(domain: "LocSpoofer", code: 2, userInfo: [NSLocalizedDescriptionKey: "Lộ trình cần ít nhất 2 điểm."])
         }
         stopTimers()
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.routeName = cleanName.isEmpty ? "Lộ trình" : cleanName
         self.routePoints = points
         self.routeSpeedMps = max(0.2, min(200.0, speedMps))
         self.routeLoop = loop
         self.driftMeters = max(0.0, min(20.0, driftMeters))
+        self.routeExecutionStyle = (executionStyle == "orbit_each_point") ? "orbit_each_point" : "point_to_point"
+        self.routeLoopMode = (loopMode == "jump") ? "jump" : "continuous"
+        self.routeStopAfterArrivalSec = max(0.0, min(600.0, stopAfterArrivalSec))
+        self.routeSpeedMode = (speedMode == "breathing") ? "breathing" : "constant"
+
         self.routePaused = false
         self.routeActive = true
+        self.returningToStart = false
+        self.dwellRemainingTicks = 0
+        self.orbitTick = 0
+        self.routeTickCount = 0
         self.routeSegIndex = 0
-        self.routeStep = 0
-        self.routeSegSteps = computeSegmentSteps(points[0], points[1], speedMps: self.routeSpeedMps)
+        self.routeStep = 0.0
+        self.routeSegSteps = Double(computeSegmentSteps(points[0], points[1], speedMps: self.routeSpeedMps))
 
         active = true
         anchorCoord = points[0]
@@ -98,6 +135,9 @@ final class LocationSimEngine {
         routeTimer = nil
         routeActive = false
         routePaused = false
+        returningToStart = false
+        dwellRemainingTicks = 0
+        orbitTick = 0
         onStatusChange?(statusDict())
     }
 
@@ -105,6 +145,9 @@ final class LocationSimEngine {
         stopTimers()
         routeActive = false
         routePaused = false
+        returningToStart = false
+        dwellRemainingTicks = 0
+        orbitTick = 0
         active = false
         currentCoord = nil
         anchorCoord = nil
@@ -118,6 +161,19 @@ final class LocationSimEngine {
     }
 
     func statusDict() -> [String: Any] {
+        let totalCount = max(1, routePoints.count)
+        let segDenom = max(1, routePoints.count - 1)
+        let segFrac = min(1.0, routeStep / max(1.0, routeSegSteps))
+        let rawProgress: Double
+        if !routeActive {
+            rawProgress = 0.0
+        } else if returningToStart {
+            rawProgress = 1.0
+        } else {
+            rawProgress = min(1.0, (Double(routeSegIndex) + segFrac) / Double(segDenom))
+        }
+        let waypointOneBased = min(totalCount, routeSegIndex + 1)
+
         var dict: [String: Any] = [
             "connected": true,
             "active": active,
@@ -130,10 +186,18 @@ final class LocationSimEngine {
             "route": [
                 "active": routeActive,
                 "paused": routePaused,
+                "name": routeName,
                 "index": routeSegIndex,
+                "waypoint_index": waypointOneBased,
                 "total": routePoints.count,
+                "progress": rawProgress,
                 "speed_mps": routeSpeedMps,
+                "speed_kmh": routeSpeedMps * 3.6,
                 "loop": routeLoop,
+                "execution_style": routeExecutionStyle,
+                "loop_mode": routeLoopMode,
+                "stop_after_arrival_sec": routeStopAfterArrivalSec,
+                "speed_mode": routeSpeedMode,
             ],
         ]
         if let cur = currentCoord {
@@ -179,21 +243,65 @@ final class LocationSimEngine {
 
     private func tickRoute() {
         guard routeActive, !routePaused, routePoints.count >= 2 else { return }
-        if routeSegIndex >= routePoints.count - 1 {
-            if routeLoop {
-                routeSegIndex = 0
-                routeStep = 0
-                routeSegSteps = computeSegmentSteps(routePoints[0], routePoints[1], speedMps: routeSpeedMps)
-            } else {
-                stopRoute()
-                return
+        routeTickCount += 1
+
+        // 1. Hold at arrived waypoint if stopAfterArrivalSec > 0
+        if dwellRemainingTicks > 0 {
+            dwellRemainingTicks -= 1
+            if let anchor = anchorCoord {
+                let d = driftMeters > 0.0
+                    ? applyRandomDrift(lat: anchor.lat, lon: anchor.lon, radiusMeters: min(driftMeters, 1.5))
+                    : anchor
+                pushCoordinate(lat: d.lat, lon: d.lon)
             }
+            onStatusChange?(statusDict())
+            return
         }
 
-        let p1 = routePoints[routeSegIndex]
-        let p2 = routePoints[routeSegIndex + 1]
-        routeStep += 1
-        let frac = min(1.0, Double(routeStep) / Double(max(1, routeSegSteps)))
+        // 2. Orbit around current waypoint if executionStyle == orbit_each_point
+        if orbitTick > 0 {
+            let centerIndex = min(routePoints.count - 1, routeSegIndex)
+            let center = routePoints[centerIndex]
+            let angle = (2.0 * .pi) * Double(orbitTicksPerPoint - orbitTick) / Double(orbitTicksPerPoint)
+            let orbited = offsetLatLon(
+                lat: center.lat,
+                lon: center.lon,
+                dxEastM: orbitRadiusMeters * cos(angle),
+                dyNorthM: orbitRadiusMeters * sin(angle)
+            )
+            orbitTick -= 1
+            anchorCoord = orbited
+            pushCoordinate(lat: orbited.lat, lon: orbited.lon)
+            onStatusChange?(statusDict())
+            return
+        }
+
+        // 3. Determine segment endpoints (forward segment or continuous return to start)
+        let p1: (lat: Double, lon: Double)
+        let p2: (lat: Double, lon: Double)
+        if returningToStart {
+            p1 = routePoints[routePoints.count - 1]
+            p2 = routePoints[0]
+        } else {
+            if routeSegIndex >= routePoints.count - 1 {
+                handleEndOfRoute()
+                return
+            }
+            p1 = routePoints[routeSegIndex]
+            p2 = routePoints[routeSegIndex + 1]
+        }
+
+        // 4. Advance step (constant vs breathing modulation)
+        let stepDelta: Double
+        if routeSpeedMode == "breathing" {
+            let wave = 1.0 + 0.18 * sin(Double(routeTickCount) * 0.45) + Double.random(in: -0.04...0.04)
+            stepDelta = max(0.35, wave)
+        } else {
+            stepDelta = 1.0
+        }
+        routeStep += stepDelta
+
+        let frac = min(1.0, routeStep / max(1.0, routeSegSteps))
         var nextLat = p1.lat + (p2.lat - p1.lat) * frac
         var nextLon = p1.lon + (p2.lon - p1.lon) * frac
         if driftMeters > 0.0 {
@@ -205,17 +313,55 @@ final class LocationSimEngine {
         pushCoordinate(lat: nextLat, lon: nextLon)
 
         if routeStep >= routeSegSteps {
-            routeSegIndex += 1
-            routeStep = 0
-            if routeSegIndex < routePoints.count - 1 {
-                routeSegSteps = computeSegmentSteps(routePoints[routeSegIndex], routePoints[routeSegIndex + 1], speedMps: routeSpeedMps)
-            } else if !routeLoop {
-                routeActive = false
-                routeTimer?.invalidate()
-                routeTimer = nil
+            if returningToStart {
+                returningToStart = false
+                routeSegIndex = 0
+                routeStep = 0.0
+                routeSegSteps = Double(computeSegmentSteps(routePoints[0], routePoints[1], speedMps: routeSpeedMps))
+                triggerArrivalActionsIfNeeded()
+            } else {
+                routeSegIndex += 1
+                routeStep = 0.0
+                if routeSegIndex < routePoints.count - 1 {
+                    routeSegSteps = Double(computeSegmentSteps(routePoints[routeSegIndex], routePoints[routeSegIndex + 1], speedMps: routeSpeedMps))
+                    triggerArrivalActionsIfNeeded()
+                } else {
+                    handleEndOfRoute()
+                    return
+                }
             }
         }
         onStatusChange?(statusDict())
+    }
+
+    private func triggerArrivalActionsIfNeeded() {
+        if routeExecutionStyle == "orbit_each_point" {
+            orbitTick = orbitTicksPerPoint
+        }
+        if routeStopAfterArrivalSec > 0.0 {
+            dwellRemainingTicks = max(1, Int(round(routeStopAfterArrivalSec / routeTickSeconds)))
+        }
+    }
+
+    private func handleEndOfRoute() {
+        if routeLoop {
+            if routeLoopMode == "jump" {
+                routeSegIndex = 0
+                routeStep = 0.0
+                routeSegSteps = Double(computeSegmentSteps(routePoints[0], routePoints[1], speedMps: routeSpeedMps))
+                anchorCoord = routePoints[0]
+                pushCoordinate(lat: routePoints[0].lat, lon: routePoints[0].lon)
+                triggerArrivalActionsIfNeeded()
+            } else {
+                returningToStart = true
+                routeStep = 0.0
+                routeSegSteps = Double(computeSegmentSteps(routePoints[routePoints.count - 1], routePoints[0], speedMps: routeSpeedMps))
+                triggerArrivalActionsIfNeeded()
+            }
+            onStatusChange?(statusDict())
+        } else {
+            stopRoute()
+        }
     }
 
     private func computeSegmentSteps(_ a: (lat: Double, lon: Double), _ b: (lat: Double, lon: Double), speedMps: Double) -> Int {

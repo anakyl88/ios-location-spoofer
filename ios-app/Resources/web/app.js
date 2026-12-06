@@ -9,11 +9,8 @@
     const entry = pending.get(id);
     if (!entry) return;
     pending.delete(id);
-    if (errMsg) {
-      entry.reject(new Error(errMsg));
-    } else {
-      entry.resolve(result);
-    }
+    if (errMsg) entry.reject(new Error(errMsg));
+    else entry.resolve(result);
   };
 
   window.__nativeStatus = (status) => {
@@ -103,23 +100,48 @@
     return { lat: la, lon: lo };
   }
 
-  // ---------- Leaflet Map & Tile Layers ----------
+  // ---------- App State ----------
   const state = {
-    drawMode: false,
-    waypoints: [],
-    routePaused: false,
+    selectedLat: 21.028511,
+    selectedLon: 105.804817,
+    selectedLabel: "",
+    activeTileKey: "google",
+    activeTileLayer: null,
+    editorTileLayer: null,
     targetMarker: null,
     liveMarker: null,
-    routeLine: null,
-    waypointMarkers: [],
-    activeTileLayer: null,
+    mainRouteLine: null,
+    routePaused: false,
+    favorites: [],
+    history: [],
+    routes: [],
+    favSortAsc: false,
+    routeSortAsc: false,
+    editingRouteId: null,
+    editorPoints: [],
+    editorMarkers: [],
+    editorLine: null,
+    adv: {
+      execution_style: "point_to_point",
+      loop: false,
+      loop_mode: "continuous",
+      stop_after_arrival_sec: 0,
+      speed_mode: "constant",
+      speed_kmh: 19.0,
+    },
+    currentLive: null,
   };
 
+  // ---------- Tile Layers & Maps ----------
   const TILE_LAYERS = {
     google: {
       url: "https://mt{s}.google.com/vt/lyrs=m&hl=vi&x={x}&y={y}&z={z}",
       attr: "&copy; Google Maps",
       subdomains: ["0", "1", "2", "3"],
+    },
+    sat: {
+      url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      attr: "&copy; Esri World Imagery",
     },
     google_sat: {
       url: "https://mt{s}.google.com/vt/lyrs=y&hl=vi&x={x}&y={y}&z={z}",
@@ -131,33 +153,26 @@
       attr: "&copy; CARTO",
       subdomains: "abcd",
     },
-    osm: {
-      url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-      attr: "&copy; OpenStreetMap",
-      subdomains: "abc",
-    },
-    sat: {
-      url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-      attr: "&copy; Esri World Imagery",
-    },
-    dark: {
-      url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-      attr: "&copy; CARTO",
-      subdomains: "abcd",
-    },
   };
 
-  const FALLBACK_CHAIN = ["google", "carto", "sat", "dark"];
-  const map = L.map("map").setView([21.028511, 105.804817], 14);
+  const FALLBACK_CHAIN = ["google", "carto", "sat"];
 
-  function setTileLayer(key, isFallback = false) {
-    const chosenKey = TILE_LAYERS[key] ? key : "google";
-    const cfg = TILE_LAYERS[chosenKey];
-    if (state.activeTileLayer) map.removeLayer(state.activeTileLayer);
+  const map = L.map("map", { zoomControl: false }).setView([state.selectedLat, state.selectedLon], 15);
+  const editorMap = L.map("editorMap", { zoomControl: false }).setView([state.selectedLat, state.selectedLon], 15);
+
+  function buildTileLayer(key) {
+    const cfg = TILE_LAYERS[key] || TILE_LAYERS.google;
     const opts = { maxZoom: 20, attribution: cfg.attr };
     if (cfg.subdomains) opts.subdomains = cfg.subdomains;
+    return L.tileLayer(cfg.url, opts);
+  }
 
-    const layer = L.tileLayer(cfg.url, opts);
+  function setMapTileLayer(key, isFallback = false) {
+    const chosenKey = TILE_LAYERS[key] ? key : "google";
+    state.activeTileKey = chosenKey;
+    if (state.activeTileLayer) map.removeLayer(state.activeTileLayer);
+
+    const layer = buildTileLayer(chosenKey);
     let loadedCount = 0;
     let errCount = 0;
     let switched = false;
@@ -167,28 +182,35 @@
       if (!switched && loadedCount === 0 && errCount >= 4) {
         switched = true;
         const nextIdx = FALLBACK_CHAIN.indexOf(chosenKey) + 1;
-        const nextKey = FALLBACK_CHAIN[nextIdx] || (chosenKey === "osm" ? "google" : null);
+        const nextKey = FALLBACK_CHAIN[nextIdx] || "carto";
         if (nextKey && nextKey !== chosenKey) {
-          $("tileLayerSelect").value = nextKey;
-          setTileLayer(nextKey, true);
-          if (!isFallback) {
-            showToast(`Nguồn bản đồ ${chosenKey} lỗi, tự chuyển sang ${nextKey}.`);
-          }
+          setMapTileLayer(nextKey, true);
+          if (!isFallback) showToast(`Nguồn bản đồ ${chosenKey} lỗi, chuyển sang ${nextKey}.`);
         }
       }
     });
     state.activeTileLayer = layer.addTo(map);
-  }
-  setTileLayer("google");
 
-  state.targetMarker = L.marker([21.028511, 105.804817], { draggable: true }).addTo(map);
-  state.liveMarker = L.circleMarker([21.028511, 105.804817], {
+    if (state.editorTileLayer) editorMap.removeLayer(state.editorTileLayer);
+    state.editorTileLayer = buildTileLayer(chosenKey).addTo(editorMap);
+
+    document.querySelectorAll("#mapStyleSegment .seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.layer === chosenKey);
+    });
+  }
+
+  setMapTileLayer("google");
+
+  state.targetMarker = L.marker([state.selectedLat, state.selectedLon], { draggable: true }).addTo(map);
+  state.liveMarker = L.circleMarker([state.selectedLat, state.selectedLon], {
     radius: 8,
-    color: "#22c55e",
-    fillColor: "#22c55e",
-    fillOpacity: 0.55,
+    color: "#00b8a9",
+    fillColor: "#00b8a9",
+    fillOpacity: 0.7,
+    weight: 2,
   });
-  state.routeLine = L.polyline([], { color: "#3b82f6", weight: 4 }).addTo(map);
+  state.mainRouteLine = L.polyline([], { color: "#007aff", weight: 4, opacity: 0.85 }).addTo(map);
+  state.editorLine = L.polyline([], { color: "#007aff", weight: 4 }).addTo(editorMap);
 
   function showToast(msg, isError = false) {
     const el = $("toast");
@@ -196,16 +218,39 @@
     el.classList.toggle("error", isError);
     el.classList.remove("hidden");
     clearTimeout(showToast._timer);
-    showToast._timer = setTimeout(() => el.classList.add("hidden"), 4000);
+    showToast._timer = setTimeout(() => el.classList.add("hidden"), 3400);
   }
 
-  function setTarget(lat, lon, pan = false) {
-    $("latInput").value = Number(lat).toFixed(6);
-    $("lonInput").value = Number(lon).toFixed(6);
-    state.targetMarker.setLatLng([lat, lon]);
-    if (pan) map.panTo([lat, lon]);
+  function updateSelectedCard() {
+    const coordStr = `${state.selectedLat.toFixed(6)}, ${state.selectedLon.toFixed(6)}`;
+    $("selectedTitle").textContent = state.selectedLabel || coordStr;
+    $("selectedCoords").textContent = coordStr;
+    $("latInput").value = state.selectedLat.toFixed(6);
+    $("lonInput").value = state.selectedLon.toFixed(6);
   }
 
+  function setTarget(lat, lon, pan = false, label = "") {
+    state.selectedLat = Number(lat);
+    state.selectedLon = Number(lon);
+    if (label) state.selectedLabel = label;
+    else state.selectedLabel = "";
+    state.targetMarker.setLatLng([state.selectedLat, state.selectedLon]);
+    if (pan) map.panTo([state.selectedLat, state.selectedLon]);
+    updateSelectedCard();
+  }
+
+  updateSelectedCard();
+
+  state.targetMarker.on("dragend", () => {
+    const pos = state.targetMarker.getLatLng();
+    setTarget(pos.lat, pos.lng, false, "");
+  });
+
+  map.on("click", (e) => {
+    setTarget(e.latlng.lat, e.latlng.lng, false, "");
+  });
+
+  // ---------- Coordinate Parsing ----------
   function parseDirectCoordsOrMapsUrl(text) {
     const s = String(text || "").trim();
     const pairMatch = s.match(/^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/);
@@ -223,60 +268,117 @@
     return null;
   }
 
-  state.targetMarker.on("dragend", () => {
-    const pos = state.targetMarker.getLatLng();
-    setTarget(pos.lat, pos.lng);
-  });
-
-  map.on("click", (e) => {
-    if (state.drawMode) {
-      state.waypoints.push({ lat: e.latlng.lat, lon: e.latlng.lng });
-      renderWaypoints();
-    } else {
-      setTarget(e.latlng.lat, e.latlng.lng);
+  function parseMultipleCoords(text) {
+    const lines = String(text || "").split(/[\r\n;]+/).map((x) => x.trim()).filter(Boolean);
+    const out = [];
+    for (const line of lines) {
+      const pt = parseDirectCoordsOrMapsUrl(line);
+      if (pt) out.push(pt);
     }
-  });
-
-  function renderWaypoints() {
-    state.waypointMarkers.forEach((m) => map.removeLayer(m));
-    state.waypointMarkers = state.waypoints.map((pt, idx) =>
-      L.circleMarker([pt.lat, pt.lon], {
-        radius: 5,
-        color: "#60a5fa",
-        fillColor: "#3b82f6",
-        fillOpacity: 0.9,
-      })
-        .bindTooltip(`#${idx + 1}`)
-        .addTo(map)
-    );
-    state.routeLine.setLatLngs(state.waypoints.map((p) => [p.lat, p.lon]));
-    $("wpCount").textContent = String(state.waypoints.length);
+    return out;
   }
 
+  // ---------- Popovers & Sheets Management ----------
+  const POPOVER_MAP = [
+    { card: "favoritesCard", btn: "openFavsBtn" },
+    { card: "historyCard", btn: "openHistoryBtn" },
+    { card: "routesCard", btn: "openRoutesBtn" },
+  ];
+
+  function closeAllPopovers() {
+    POPOVER_MAP.forEach(({ card, btn }) => {
+      $(card).classList.add("hidden");
+      $(btn).classList.remove("active-fab");
+    });
+  }
+
+  function togglePopover(cardId, btnId) {
+    const cardEl = $(cardId);
+    const willOpen = cardEl.classList.contains("hidden");
+    closeAllPopovers();
+    $("joystickPopover").classList.add("hidden");
+    if (willOpen) {
+      cardEl.classList.remove("hidden");
+      $(btnId).classList.add("active-fab");
+    }
+  }
+
+  $("openFavsBtn").onclick = () => togglePopover("favoritesCard", "openFavsBtn");
+  $("openHistoryBtn").onclick = () => togglePopover("historyCard", "openHistoryBtn");
+  $("openRoutesBtn").onclick = () => togglePopover("routesCard", "openRoutesBtn");
+  $("closeFavsBtn").onclick = closeAllPopovers;
+  $("closeHistoryBtn").onclick = closeAllPopovers;
+  $("closeRoutesBtn").onclick = closeAllPopovers;
+
+  $("toggleJoystickBtn").onclick = () => {
+    closeAllPopovers();
+    $("joystickPopover").classList.toggle("hidden");
+  };
+
+  function openQuickSettings() {
+    closeAllPopovers();
+    $("joystickPopover").classList.add("hidden");
+    $("quickSettingsSheet").classList.remove("hidden");
+  }
+
+  $("openQuickSettingsBtn").onclick = openQuickSettings;
+  $("coordTapArea").onclick = openQuickSettings;
+  $("pinBadgeTap").onclick = openQuickSettings;
+  $("simModePill").onclick = openQuickSettings;
+  $("closeQuickSettingsBtn").onclick = () => $("quickSettingsSheet").classList.add("hidden");
+
+  $("statusPill").onclick = () => {
+    togglePopover("routesCard", "openRoutesBtn");
+  };
+
+  // ---------- Render Status ----------
   function renderStatus(s) {
     if (!s) return;
     const isActive = Boolean(s.active);
-    $("statusDot").classList.toggle("online", isActive);
-    $("engineBadge").textContent = isActive ? "Đang giả lập GPS" : "Sẵn sàng (LocSim)";
+    const r = s.route || {};
+    const routeActive = Boolean(r.active);
+
+    const dot = $("statusDot");
+    dot.classList.remove("simulating", "running");
+
+    if (routeActive) {
+      dot.classList.add("running");
+      $("statusText").textContent = r.paused ? "Đang tạm dừng" : "Đang chạy tuyến";
+      $("simModeText").textContent = "Đang chạy lộ trình";
+    } else if (isActive) {
+      dot.classList.add("simulating");
+      $("statusText").textContent = "Đang giả lập";
+      $("simModeText").textContent = "Vị trí giả lập";
+    } else {
+      $("statusText").textContent = "Sẵn sàng";
+      $("simModeText").textContent = "Vị trí giả lập";
+    }
 
     if (s.current) {
       const { lat, lon } = s.current;
-      $("currentPosBanner").textContent = `GPS giả lập: ${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+      state.currentLive = { lat, lon };
       if (!map.hasLayer(state.liveMarker)) state.liveMarker.addTo(map);
       state.liveMarker.setLatLng([lat, lon]);
     } else {
-      $("currentPosBanner").textContent = "Chưa giả lập GPS";
+      state.currentLive = null;
       if (map.hasLayer(state.liveMarker)) map.removeLayer(state.liveMarker);
     }
 
-    if (s.route && s.route.active) {
-      state.routePaused = Boolean(s.route.paused);
-      $("pauseRouteBtn").textContent = state.routePaused ? "Tiếp tục" : "Tạm dừng";
-      $("routeStatusText").textContent = `Đang chạy điểm ${s.route.index}/${s.route.total} · ${s.route.speed_mps} m/s`;
+    const activePanel = $("activeRoutePanel");
+    if (routeActive) {
+      activePanel.classList.remove("hidden");
+      state.routePaused = Boolean(r.paused);
+      $("activeRouteName").textContent = r.name || "Lộ trình đang chạy";
+      $("activeRouteBadge").textContent = state.routePaused ? "Tạm dừng" : "Đang chạy";
+      const pct = Math.max(0, Math.min(100, Math.round((Number(r.progress) || 0) * 100)));
+      $("activeRouteProgressBar").style.width = `${pct}%`;
+      $("activeRouteWaypointText").textContent = `Điểm ${r.waypoint_index || 1} / ${r.total || 2}`;
+      const kmh = Number(r.speed_kmh || (Number(r.speed_mps || 0) * 3.6)).toFixed(1);
+      $("activeRouteSpeedText").textContent = `${kmh} km/h`;
+      $("pauseRouteBtn").textContent = state.routePaused ? "▶ Tiếp tục" : "❚❚ Tạm dừng";
     } else {
       state.routePaused = false;
-      $("pauseRouteBtn").textContent = "Tạm dừng";
-      $("routeStatusText").textContent = "Chưa chạy lộ trình.";
+      activePanel.classList.add("hidden");
     }
   }
 
@@ -287,94 +389,267 @@
     } catch (_) {}
   }
 
-  async function loadSaved() {
+  // ---------- Load & Render Saved Data ----------
+  async function loadAllData() {
     try {
-      const [favData, histData] = await Promise.all([
+      const [favData, histData, routeData] = await Promise.all([
         nativeCall("listFavorites"),
-        nativeCall("listHistory", { limit: 50 }),
+        nativeCall("listHistory", { limit: 60 }),
+        nativeCall("listRoutes"),
       ]);
-
-      const favList = $("favoritesList");
-      favList.innerHTML = "";
-      (favData.favorites || []).forEach((f) => {
-        const li = document.createElement("li");
-        const span = document.createElement("span");
-        span.textContent = `${f.name} (${f.lat.toFixed(5)}, ${f.lon.toFixed(5)})`;
-        span.onclick = () => {
-          setTarget(f.lat, f.lon, true);
-          teleport(f.lat, f.lon, "wgs84", f.name, f.note || "");
-        };
-        const del = document.createElement("button");
-        del.className = "btn danger";
-        del.textContent = "X";
-        del.onclick = async (ev) => {
-          ev.stopPropagation();
-          await nativeCall("deleteFavorite", { id: f.id });
-          loadSaved();
-        };
-        li.append(span, del);
-        favList.appendChild(li);
-      });
-
-      const histList = $("historyList");
-      histList.innerHTML = "";
-      (histData.history || []).forEach((h) => {
-        const li = document.createElement("li");
-        const main = document.createElement("div");
-        main.className = "item-main";
-        const title = document.createElement("span");
-        title.className = "item-title";
-        const label = h.label ? `${h.label} · ` : "";
-        title.textContent = `${label}${h.lat.toFixed(5)}, ${h.lon.toFixed(5)}`;
-        main.appendChild(title);
-        if (h.note) {
-          const noteEl = document.createElement("span");
-          noteEl.className = "item-note";
-          noteEl.textContent = `Ghi chú: ${h.note}`;
-          main.appendChild(noteEl);
-        }
-        li.onclick = () => {
-          setTarget(h.lat, h.lon, true);
-          teleport(h.lat, h.lon, "wgs84", h.label || "", h.note || "");
-        };
-
-        const actions = document.createElement("div");
-        actions.className = "item-actions";
-
-        const editBtn = document.createElement("button");
-        editBtn.className = "btn secondary";
-        editBtn.textContent = h.note ? "Sửa" : "Ghi chú";
-        editBtn.onclick = async (ev) => {
-          ev.stopPropagation();
-          const newNote = prompt("Ghi chú địa điểm:", h.note || "");
-          if (newNote === null) return;
-          try {
-            await nativeCall("updateHistoryNote", { id: h.id, note: newNote });
-            loadSaved();
-            showToast("Đã cập nhật ghi chú lịch sử.");
-          } catch (err) {
-            showToast(err.message, true);
-          }
-        };
-
-        const delBtn = document.createElement("button");
-        delBtn.className = "btn danger";
-        delBtn.textContent = "X";
-        delBtn.onclick = async (ev) => {
-          ev.stopPropagation();
-          await nativeCall("deleteHistory", { id: h.id });
-          loadSaved();
-        };
-
-        actions.append(editBtn, delBtn);
-        li.append(main, actions);
-        histList.appendChild(li);
-      });
+      state.favorites = favData.favorites || [];
+      state.history = histData.history || [];
+      state.routes = routeData.routes || [];
+      renderFavorites();
+      renderHistory();
+      renderRoutes();
     } catch (_) {}
   }
 
+  function renderFavorites() {
+    const q = ($("favSearchInput").value || "").trim().toLowerCase();
+    let items = [...state.favorites];
+    if (state.favSortAsc) items.reverse();
+    if (q) {
+      items = items.filter((f) =>
+        `${f.name} ${f.note || ""} ${f.lat} ${f.lon}`.toLowerCase().includes(q)
+      );
+    }
+    $("favCountBadge").textContent = `${state.favorites.length} / 200`;
+    const ul = $("favoritesList");
+    ul.innerHTML = "";
+    if (!items.length) {
+      const empty = document.createElement("li");
+      empty.innerHTML = `<div class="list-item-body"><span class="list-item-sub">Chưa có điểm yêu thích nào.</span></div>`;
+      ul.appendChild(empty);
+      return;
+    }
+
+    items.forEach((f) => {
+      const li = document.createElement("li");
+      const icon = document.createElement("span");
+      icon.className = "list-item-icon fav";
+      icon.textContent = "★";
+
+      const body = document.createElement("div");
+      body.className = "list-item-body";
+      const title = document.createElement("span");
+      title.className = "list-item-title";
+      title.textContent = f.name;
+      const sub = document.createElement("span");
+      sub.className = "list-item-sub";
+      sub.textContent = `${Number(f.lat).toFixed(5)}, ${Number(f.lon).toFixed(5)}`;
+      body.append(title, sub);
+      if (f.note) {
+        const noteEl = document.createElement("span");
+        noteEl.className = "list-item-note";
+        noteEl.textContent = f.note;
+        body.appendChild(noteEl);
+      }
+
+      li.onclick = () => {
+        setTarget(f.lat, f.lon, true, f.name);
+        teleport(f.lat, f.lon, "wgs84", f.name, f.note || "");
+        closeAllPopovers();
+      };
+
+      const more = document.createElement("button");
+      more.className = "more-circle-btn";
+      more.textContent = "•••";
+      more.onclick = async (ev) => {
+        ev.stopPropagation();
+        const edited = prompt(`Sửa tên điểm (để trống = xóa "${f.name}"):`, f.name);
+        if (edited === null) return;
+        const clean = edited.trim();
+        if (!clean) {
+          if (confirm(`Xóa "${f.name}" khỏi Yêu thích?`)) {
+            await nativeCall("deleteFavorite", { id: f.id });
+            loadAllData();
+          }
+          return;
+        }
+        const nextNote = prompt("Ghi chú địa điểm:", f.note || "");
+        await nativeCall("updateFavorite", {
+          id: f.id,
+          name: clean,
+          note: nextNote === null ? (f.note || "") : nextNote,
+        });
+        loadAllData();
+        showToast("Đã cập nhật Yêu thích.");
+      };
+
+      li.append(icon, body, more);
+      ul.appendChild(li);
+    });
+  }
+
+  function renderHistory() {
+    const q = ($("histSearchInput").value || "").trim().toLowerCase();
+    let items = [...state.history];
+    if (q) {
+      items = items.filter((h) =>
+        `${h.label || ""} ${h.note || ""} ${h.lat} ${h.lon}`.toLowerCase().includes(q)
+      );
+    }
+    $("histCountBadge").textContent = `${state.history.length} / 200`;
+    const ul = $("historyList");
+    ul.innerHTML = "";
+    if (!items.length) {
+      const empty = document.createElement("li");
+      empty.innerHTML = `<div class="list-item-body"><span class="list-item-sub">Chưa có lịch sử vị trí.</span></div>`;
+      ul.appendChild(empty);
+      return;
+    }
+
+    items.forEach((h) => {
+      const li = document.createElement("li");
+      const icon = document.createElement("span");
+      icon.className = "list-item-icon hist";
+      icon.textContent = "◷";
+
+      const body = document.createElement("div");
+      body.className = "list-item-body";
+      const title = document.createElement("span");
+      title.className = "list-item-title";
+      title.textContent = h.label || `${Number(h.lat).toFixed(5)}, ${Number(h.lon).toFixed(5)}`;
+      const sub = document.createElement("span");
+      sub.className = "list-item-sub";
+      sub.textContent = `${Number(h.lat).toFixed(6)}, ${Number(h.lon).toFixed(6)}`;
+      body.append(title, sub);
+      if (h.note) {
+        const noteEl = document.createElement("span");
+        noteEl.className = "list-item-note";
+        noteEl.textContent = `Ghi chú: ${h.note}`;
+        body.appendChild(noteEl);
+      }
+
+      li.onclick = () => {
+        setTarget(h.lat, h.lon, true, h.label || "");
+        teleport(h.lat, h.lon, "wgs84", h.label || "", h.note || "");
+        closeAllPopovers();
+      };
+
+      const actions = document.createElement("div");
+      actions.className = "list-item-actions";
+
+      const noteBtn = document.createElement("button");
+      noteBtn.className = "mini-pill-btn";
+      noteBtn.textContent = h.note ? "Sửa" : "Ghi chú";
+      noteBtn.onclick = async (ev) => {
+        ev.stopPropagation();
+        const newNote = prompt("Ghi chú địa điểm:", h.note || "");
+        if (newNote === null) return;
+        await nativeCall("updateHistoryNote", { id: h.id, note: newNote });
+        loadAllData();
+        showToast("Đã cập nhật ghi chú lịch sử.");
+      };
+
+      const delBtn = document.createElement("button");
+      delBtn.className = "mini-pill-btn danger";
+      delBtn.textContent = "✕";
+      delBtn.onclick = async (ev) => {
+        ev.stopPropagation();
+        await nativeCall("deleteHistory", { id: h.id });
+        loadAllData();
+      };
+
+      actions.append(noteBtn, delBtn);
+      li.append(icon, body, actions);
+      ul.appendChild(li);
+    });
+  }
+
+  function renderRoutes() {
+    let items = [...state.routes];
+    if (state.routeSortAsc) items.reverse();
+    $("routeCountBadge").textContent = `${state.routes.length} / 50`;
+    const ul = $("routesList");
+    ul.innerHTML = "";
+    if (!items.length) {
+      const empty = document.createElement("li");
+      empty.innerHTML = `<div class="list-item-body"><span class="list-item-sub">Chưa có lộ trình. Bấm "+ Tạo lộ trình" để tạo.</span></div>`;
+      ul.appendChild(empty);
+      return;
+    }
+
+    items.forEach((rt) => {
+      const li = document.createElement("li");
+      const icon = document.createElement("span");
+      icon.className = "list-item-icon route";
+      icon.textContent = "〰";
+
+      const body = document.createElement("div");
+      body.className = "list-item-body";
+      const title = document.createElement("span");
+      title.className = "list-item-title";
+      title.textContent = rt.name;
+      const sub = document.createElement("span");
+      sub.className = "list-item-sub";
+      const ptsCount = (rt.points || []).length;
+      const kmh = Number(rt.speed_kmh || 19.0).toFixed(1);
+      sub.textContent = `${ptsCount} điểm · ${kmh} km/h${rt.loop ? " · Lặp" : ""}`;
+      body.append(title, sub);
+
+      li.onclick = () => runSavedRoute(rt);
+
+      const actions = document.createElement("div");
+      actions.className = "list-item-actions";
+
+      const editBtn = document.createElement("button");
+      editBtn.className = "more-circle-btn";
+      editBtn.textContent = "•••";
+      editBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        openRouteEditor(rt);
+      };
+
+      const delBtn = document.createElement("button");
+      delBtn.className = "mini-pill-btn danger";
+      delBtn.textContent = "✕";
+      delBtn.onclick = async (ev) => {
+        ev.stopPropagation();
+        if (!confirm(`Xóa lộ trình "${rt.name}"?`)) return;
+        await nativeCall("deleteRoute", { id: rt.id });
+        loadAllData();
+      };
+
+      actions.append(editBtn, delBtn);
+      li.append(icon, body, actions);
+      ul.appendChild(li);
+    });
+  }
+
+  async function runSavedRoute(rt) {
+    const pts = rt.points || [];
+    if (pts.length < 2) {
+      showToast("Lộ trình cần ít nhất 2 điểm.", true);
+      return;
+    }
+    try {
+      state.mainRouteLine.setLatLngs(pts.map((p) => [p.lat, p.lon]));
+      map.panTo([pts[0].lat, pts[0].lon]);
+      const speedKmh = Number(rt.speed_kmh || 19.0);
+      const s = await nativeCall("startRoute", {
+        points: pts,
+        speed_mps: speedKmh / 3.6,
+        loop: Boolean(rt.loop),
+        drift_meters: Number($("driftSlider").value),
+        name: rt.name || "Lộ trình",
+        execution_style: rt.execution_style || "point_to_point",
+        loop_mode: rt.loop_mode || "continuous",
+        stop_after_arrival_sec: Number(rt.stop_after_arrival_sec || 0),
+        speed_mode: rt.speed_mode || "constant",
+      });
+      renderStatus(s);
+      showToast(`Đang chạy: ${rt.name}`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  // ---------- Teleport / Nudge / Reset ----------
   async function teleport(lat, lon, coordSystem, label = "", note = null) {
-    const finalNote = note !== null ? note : ($("locationNoteInput")?.value || "");
+    const finalNote = note !== null ? note : ($("locationNoteInput").value || "");
     try {
       const pt = normalizeToWgs84(lat, lon, coordSystem);
       const s = await nativeCall("setLocation", {
@@ -382,12 +657,13 @@
         lon: pt.lon,
         drift_meters: Number($("driftSlider").value),
         drift_interval_s: 2.0,
-        label,
+        label: label || state.selectedLabel || "",
         note: finalNote,
       });
+      setTarget(pt.lat, pt.lon, false, label || state.selectedLabel);
       renderStatus(s);
-      loadSaved();
-      showToast("Đã giả lập vị trí GPS.");
+      loadAllData();
+      showToast("Đã đặt vị trí giả lập.");
     } catch (err) {
       showToast(err.message, true);
     }
@@ -398,7 +674,7 @@
     try {
       const s = await nativeCall("nudge", { dx_meters: dxSign * step, dy_meters: dySign * step });
       renderStatus(s);
-      if (s.current) setTarget(s.current.lat, s.current.lon, false);
+      if (s.current) setTarget(s.current.lat, s.current.lon, false, "");
     } catch (err) {
       showToast(err.message, true);
     }
@@ -408,75 +684,39 @@
     try {
       const s = await nativeCall("clearLocation");
       renderStatus(s);
-      showToast("Đã reset về GPS thật.");
+      showToast("Đã khôi phục GPS thật.");
     } catch (err) {
       showToast(err.message, true);
     }
   }
 
-  document.querySelectorAll(".tab").forEach((btn) => {
-    btn.onclick = () => {
-      document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".tab-body").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      $(`tab-${btn.dataset.tab}`).classList.add("active");
-    };
-  });
-
-  $("tileLayerSelect").onchange = () => setTileLayer($("tileLayerSelect").value);
-  $("driftSlider").oninput = () => { $("driftVal").textContent = $("driftSlider").value; };
-  $("teleportBtn").onclick = () => teleport($("latInput").value, $("lonInput").value, $("coordSystem").value);
-  $("clearGpsBtn").onclick = resetRealGps;
-  $("topResetBtn").onclick = resetRealGps;
-
-  $("saveFavBtn").onclick = async () => {
-    const name = prompt("Tên địa điểm:");
-    if (!name) return;
-    try {
-      const pt = normalizeToWgs84($("latInput").value, $("lonInput").value, $("coordSystem").value);
-      await nativeCall("addFavorite", {
-        name,
-        lat: pt.lat,
-        lon: pt.lon,
-        note: $("locationNoteInput")?.value || "",
-      });
-      loadSaved();
-      showToast("Đã lưu Favorite.");
-    } catch (err) {
-      showToast(err.message, true);
-    }
+  $("setLocationBtn").onclick = () => {
+    teleport(state.selectedLat, state.selectedLon, $("coordSystem").value, state.selectedLabel);
   };
 
-  $("searchBtn").onclick = async () => {
-    const q = $("searchInput").value.trim();
-    if (q.length < 2) return;
-    const direct = parseDirectCoordsOrMapsUrl(q);
-    if (direct) {
-      $("coordSystem").value = "wgs84";
-      $("searchResults").classList.add("hidden");
-      setTarget(direct.lat, direct.lon, true);
-      showToast(`Đã nhận tọa độ ${direct.lat.toFixed(6)}, ${direct.lon.toFixed(6)}.`);
-      return;
-    }
+  $("clearGpsBtn").onclick = resetRealGps;
+
+  $("recenterBtn").onclick = () => {
+    const pt = state.currentLive || { lat: state.selectedLat, lon: state.selectedLon };
+    map.setView([pt.lat, pt.lon], Math.max(map.getZoom(), 15), { animate: true });
+  };
+
+  $("toggleFavBtn").onclick = async () => {
+    const defaultName = state.selectedLabel || `Điểm ${state.selectedLat.toFixed(4)}, ${state.selectedLon.toFixed(4)}`;
+    const name = prompt("Tên địa điểm yêu thích:", defaultName);
+    if (!name || !name.trim()) return;
     try {
-      const resp = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=jsonv2&limit=6`);
-      const items = await resp.json();
-      const ul = $("searchResults");
-      ul.innerHTML = "";
-      ul.classList.remove("hidden");
-      (items || []).forEach((item) => {
-        if (!item.lat || !item.lon) return;
-        const li = document.createElement("li");
-        li.textContent = item.display_name || `${item.lat}, ${item.lon}`;
-        li.onclick = () => {
-          $("coordSystem").value = "wgs84";
-          setTarget(Number(item.lat), Number(item.lon), true);
-          ul.classList.add("hidden");
-        };
-        ul.appendChild(li);
+      const pt = normalizeToWgs84(state.selectedLat, state.selectedLon, $("coordSystem").value);
+      await nativeCall("addFavorite", {
+        name: name.trim(),
+        lat: pt.lat,
+        lon: pt.lon,
+        note: $("locationNoteInput").value || "",
       });
+      loadAllData();
+      showToast("Đã lưu vào Yêu thích.");
     } catch (err) {
-      showToast(`Lỗi tìm kiếm: ${err.message}`, true);
+      showToast(err.message, true);
     }
   };
 
@@ -484,71 +724,90 @@
     btn.onclick = () => nudge(Number(btn.dataset.dx), Number(btn.dataset.dy));
   });
 
-  $("toggleDrawBtn").onclick = () => {
-    state.drawMode = !state.drawMode;
-    $("toggleDrawBtn").textContent = `Vẽ điểm: ${state.drawMode ? "BẬT" : "TẮT"}`;
-  };
-
-  $("clearWaypointsBtn").onclick = () => {
-    state.waypoints = [];
-    renderWaypoints();
-  };
-
-  $("snapOsrmBtn").onclick = async () => {
-    if (state.waypoints.length < 2) {
-      showToast("Chấm ít nhất 2 điểm để bám đường phố.", true);
+  // ---------- Search Bar ----------
+  let searchDebounce = null;
+  async function performSearch(q) {
+    const clean = (q || "").trim();
+    if (clean.length < 2) {
+      $("searchResults").classList.add("hidden");
       return;
     }
-    const speed = Number($("speedInput").value);
-    const profile = speed >= 8 ? "driving" : speed >= 3 ? "bike" : "foot";
-    try {
-      const snapped = [];
-      for (let i = 0; i < state.waypoints.length - 1; i += 1) {
-        const a = state.waypoints[i];
-        const b = state.waypoints[i + 1];
-        const resp = await fetch(
-          `https://router.project-osrm.org/route/v1/${profile}/${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson`
-        );
-        const data = await resp.json();
-        const coords = data.routes?.[0]?.geometry?.coordinates || [];
-        coords.forEach((pt, idx) => {
-          if (i > 0 && idx === 0) return;
-          snapped.push({ lat: Number(pt[1]), lon: Number(pt[0]) });
-        });
-      }
-      if (snapped.length >= 2) {
-        state.waypoints = snapped;
-        renderWaypoints();
-        showToast(`Đã bám đường phố (${snapped.length} điểm).`);
-      }
-    } catch (err) {
-      showToast(`Lỗi OSRM: ${err.message}`, true);
+    const direct = parseDirectCoordsOrMapsUrl(clean);
+    if (direct) {
+      $("coordSystem").value = "wgs84";
+      $("searchResults").classList.add("hidden");
+      setTarget(direct.lat, direct.lon, true, "");
+      showToast(`Đã chọn ${direct.lat.toFixed(6)}, ${direct.lon.toFixed(6)}`);
+      return;
     }
-  };
+    try {
+      const resp = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(clean)}&format=jsonv2&limit=6`);
+      const items = await resp.json();
+      const ul = $("searchResults");
+      ul.innerHTML = "";
+      if (!items || !items.length) {
+        ul.classList.add("hidden");
+        return;
+      }
+      ul.classList.remove("hidden");
+      items.forEach((item) => {
+        if (!item.lat || !item.lon) return;
+        const li = document.createElement("li");
+        li.textContent = item.display_name || `${item.lat}, ${item.lon}`;
+        li.onclick = () => {
+          $("coordSystem").value = "wgs84";
+          const shortName = (item.display_name || "").split(",")[0].trim();
+          setTarget(Number(item.lat), Number(item.lon), true, shortName);
+          ul.classList.add("hidden");
+        };
+        ul.appendChild(li);
+      });
+    } catch (err) {
+      showToast(`Lỗi tìm kiếm: ${err.message}`, true);
+    }
+  }
 
-  document.querySelectorAll(".speed-preset").forEach((b) => {
-    b.onclick = () => { $("speedInput").value = b.dataset.speed; };
+  $("searchInput").addEventListener("input", () => {
+    const val = $("searchInput").value;
+    $("clearSearchBtn").classList.toggle("hidden", !val);
+    clearTimeout(searchDebounce);
+    if (val.trim().length >= 3 && !parseDirectCoordsOrMapsUrl(val)) {
+      searchDebounce = setTimeout(() => performSearch(val), 500);
+    } else if (!val.trim()) {
+      $("searchResults").classList.add("hidden");
+    }
   });
 
-  $("startRouteBtn").onclick = async () => {
-    if (state.waypoints.length < 2) {
-      showToast("Cần ít nhất 2 điểm để chạy lộ trình.", true);
-      return;
+  $("searchInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      clearTimeout(searchDebounce);
+      performSearch($("searchInput").value);
     }
-    try {
-      const s = await nativeCall("startRoute", {
-        points: state.waypoints,
-        speed_mps: Number($("speedInput").value),
-        loop: $("loopRouteCheck").checked,
-        drift_meters: Number($("driftSlider").value),
-      });
-      renderStatus(s);
-      showToast("Bắt đầu chạy lộ trình.");
-    } catch (err) {
-      showToast(err.message, true);
-    }
+  });
+
+  $("clearSearchBtn").onclick = () => {
+    $("searchInput").value = "";
+    $("clearSearchBtn").classList.add("hidden");
+    $("searchResults").classList.add("hidden");
   };
 
+  // ---------- Quick Settings Sheet ----------
+  document.querySelectorAll("#mapStyleSegment .seg-btn").forEach((btn) => {
+    btn.onclick = () => setMapTileLayer(btn.dataset.layer);
+  });
+
+  $("driftSlider").oninput = () => {
+    $("driftVal").textContent = $("driftSlider").value;
+  };
+
+  $("applyQuickSettingsBtn").onclick = () => {
+    const lat = Number($("latInput").value);
+    const lon = Number($("lonInput").value);
+    $("quickSettingsSheet").classList.add("hidden");
+    teleport(lat, lon, $("coordSystem").value, state.selectedLabel);
+  };
+
+  // ---------- Route Playback Controls ----------
   $("pauseRouteBtn").onclick = async () => {
     try {
       const s = await nativeCall("pauseRoute", { paused: !state.routePaused });
@@ -567,14 +826,343 @@
     }
   };
 
-  $("uploadGpxBtn").onclick = async () => {
-    const file = $("gpxFileInput").files?.[0];
-    if (!file) {
-      showToast("Chưa chọn file GPX.", true);
+  // ---------- Route Editor & Advanced Settings ----------
+  function renderEditorMap() {
+    state.editorMarkers.forEach((m) => editorMap.removeLayer(m));
+    state.editorMarkers = state.editorPoints.map((pt, idx) => {
+      const icon = L.divIcon({
+        className: "",
+        html: `<div class="wp-badge ${idx % 2 === 1 ? "even" : ""}">${idx + 1}</div>`,
+        iconSize: [24, 24],
+        iconAnchor: [12, 12],
+      });
+      return L.marker([pt.lat, pt.lon], { icon }).addTo(editorMap);
+    });
+    state.editorLine.setLatLngs(state.editorPoints.map((p) => [p.lat, p.lon]));
+    $("editorWpCount").textContent = String(state.editorPoints.length);
+  }
+
+  function syncAdvSettingsUI() {
+    document.querySelectorAll("#execStyleSegment .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.style === state.adv.execution_style);
+    });
+    $("advLoopCheck").checked = Boolean(state.adv.loop);
+    document.querySelectorAll("#loopModeSegment .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.loopmode === state.adv.loop_mode);
+    });
+    $("advDwellInput").value = String(state.adv.stop_after_arrival_sec || 0);
+    document.querySelectorAll("#speedModeSegment .seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.speedmode === state.adv.speed_mode);
+    });
+    $("advSpeedDisplay").textContent = `${Number(state.adv.speed_kmh).toFixed(1)} km/h`;
+
+    const styleTxt = state.adv.execution_style === "orbit_each_point" ? "Xoay quanh điểm" : "Điểm tới điểm";
+    const loopTxt = state.adv.loop ? (state.adv.loop_mode === "jump" ? "Lặp (nhảy)" : "Lặp liên tục") : "Không lặp";
+    $("editorAdvSummary").textContent = `${styleTxt} · ${Number(state.adv.speed_kmh).toFixed(1)} km/h · ${loopTxt}`;
+  }
+
+  function openRouteEditor(existingRoute = null) {
+    closeAllPopovers();
+    if (existingRoute) {
+      state.editingRouteId = existingRoute.id;
+      $("routeEditorTitle").textContent = "Sửa lộ trình";
+      $("editorRouteNameInput").value = existingRoute.name || "Lộ trình";
+      state.editorPoints = (existingRoute.points || []).map((p) => ({ lat: p.lat, lon: p.lon }));
+      state.adv = {
+        execution_style: existingRoute.execution_style || "point_to_point",
+        loop: Boolean(existingRoute.loop),
+        loop_mode: existingRoute.loop_mode || "continuous",
+        stop_after_arrival_sec: Number(existingRoute.stop_after_arrival_sec || 0),
+        speed_mode: existingRoute.speed_mode || "constant",
+        speed_kmh: Number(existingRoute.speed_kmh || 19.0),
+      };
+    } else {
+      state.editingRouteId = null;
+      $("routeEditorTitle").textContent = "Tạo lộ trình mới";
+      $("editorRouteNameInput").value = `Lộ trình ${state.routes.length + 1}`;
+      state.editorPoints = [];
+      state.adv = {
+        execution_style: "point_to_point",
+        loop: false,
+        loop_mode: "continuous",
+        stop_after_arrival_sec: 0,
+        speed_mode: "constant",
+        speed_kmh: 19.0,
+      };
+    }
+
+    syncAdvSettingsUI();
+    $("routeEditorSheet").classList.remove("hidden");
+    const center = state.editorPoints[0] || { lat: state.selectedLat, lon: state.selectedLon };
+    setTimeout(() => {
+      editorMap.invalidateSize();
+      editorMap.setView([center.lat, center.lon], 15);
+      renderEditorMap();
+    }, 60);
+  }
+
+  editorMap.on("click", (e) => {
+    state.editorPoints.push({ lat: e.latlng.lat, lon: e.latlng.lng });
+    renderEditorMap();
+  });
+
+  $("createRouteBtn").onclick = () => openRouteEditor(null);
+  $("cancelRouteEditorBtn").onclick = () => $("routeEditorSheet").classList.add("hidden");
+  $("clearEditorWaypointsBtn").onclick = () => {
+    state.editorPoints = [];
+    renderEditorMap();
+  };
+
+  $("pasteCoordsBtn").onclick = async () => {
+    try {
+      const res = await nativeCall("readClipboard");
+      const pts = parseMultipleCoords(res.text || "");
+      if (!pts.length) {
+        const manual = prompt("Dán tọa độ (vd: 21.0285, 105.8048 hoặc mỗi dòng 1 tọa độ):");
+        if (!manual) return;
+        const parsedManual = parseMultipleCoords(manual);
+        if (!parsedManual.length) {
+          showToast("Không nhận diện được tọa độ hợp lệ.", true);
+          return;
+        }
+        state.editorPoints.push(...parsedManual);
+      } else {
+        state.editorPoints.push(...pts);
+      }
+      renderEditorMap();
+      const last = state.editorPoints[state.editorPoints.length - 1];
+      if (last) editorMap.panTo([last.lat, last.lon]);
+      showToast(`Đã thêm ${state.editorPoints.length} điểm.`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+
+  $("editorSearchInput").addEventListener("keydown", async (e) => {
+    if (e.key !== "Enter") return;
+    const q = $("editorSearchInput").value.trim();
+    if (!q) return;
+    const direct = parseDirectCoordsOrMapsUrl(q);
+    if (direct) {
+      state.editorPoints.push(direct);
+      renderEditorMap();
+      editorMap.panTo([direct.lat, direct.lon]);
+      $("editorSearchInput").value = "";
       return;
     }
     try {
+      const resp = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=jsonv2&limit=1`);
+      const items = await resp.json();
+      if (items && items[0]) {
+        const pt = { lat: Number(items[0].lat), lon: Number(items[0].lon) };
+        state.editorPoints.push(pt);
+        renderEditorMap();
+        editorMap.panTo([pt.lat, pt.lon]);
+        $("editorSearchInput").value = "";
+      } else {
+        showToast("Không tìm thấy địa điểm.", true);
+      }
+    } catch (err) {
+      showToast(`Lỗi tìm kiếm: ${err.message}`, true);
+    }
+  });
+
+  $("editorSnapOsrmBtn").onclick = async () => {
+    if (state.editorPoints.length < 2) {
+      showToast("Chấm ít nhất 2 điểm để bám đường.", true);
+      return;
+    }
+    const kmh = Number(state.adv.speed_kmh || 19.0);
+    const profile = kmh >= 25 ? "driving" : kmh >= 10 ? "bike" : "foot";
+    try {
+      const snapped = [];
+      for (let i = 0; i < state.editorPoints.length - 1; i += 1) {
+        const a = state.editorPoints[i];
+        const b = state.editorPoints[i + 1];
+        const resp = await fetch(
+          `https://router.project-osrm.org/route/v1/${profile}/${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson`
+        );
+        const data = await resp.json();
+        const coords = data.routes?.[0]?.geometry?.coordinates || [];
+        coords.forEach((pt, idx) => {
+          if (i > 0 && idx === 0) return;
+          snapped.push({ lat: Number(pt[1]), lon: Number(pt[0]) });
+        });
+      }
+      if (snapped.length >= 2) {
+        state.editorPoints = snapped;
+        renderEditorMap();
+        showToast(`Đã bám đường (${snapped.length} điểm).`);
+      }
+    } catch (err) {
+      showToast(`Lỗi OSRM: ${err.message}`, true);
+    }
+  };
+
+  $("saveRouteBtn").onclick = async () => {
+    if (state.editorPoints.length < 2) {
+      showToast("Cần ít nhất 2 điểm để lưu lộ trình.", true);
+      return;
+    }
+    try {
+      const payload = {
+        name: $("editorRouteNameInput").value.trim() || "Lộ trình mới",
+        points: state.editorPoints,
+        execution_style: state.adv.execution_style,
+        loop: Boolean(state.adv.loop),
+        loop_mode: state.adv.loop_mode,
+        stop_after_arrival_sec: Number(state.adv.stop_after_arrival_sec || 0),
+        speed_mode: state.adv.speed_mode,
+        speed_kmh: Number(state.adv.speed_kmh || 19.0),
+      };
+      if (state.editingRouteId !== null) payload.id = state.editingRouteId;
+      const res = await nativeCall("saveRoute", payload);
+      $("routeEditorSheet").classList.add("hidden");
+      await loadAllData();
+      if (res.route) {
+        await runSavedRoute(res.route);
+      }
+      togglePopover("routesCard", "openRoutesBtn");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+
+  // Advanced Settings events
+  $("openAdvSettingsBtn").onclick = () => {
+    syncAdvSettingsUI();
+    $("advancedSettingsSheet").classList.remove("hidden");
+  };
+
+  $("doneAdvSettingsBtn").onclick = () => {
+    state.adv.stop_after_arrival_sec = Math.max(0, Number($("advDwellInput").value) || 0);
+    syncAdvSettingsUI();
+    $("advancedSettingsSheet").classList.add("hidden");
+  };
+
+  document.querySelectorAll("#execStyleSegment .seg-btn").forEach((b) => {
+    b.onclick = () => {
+      state.adv.execution_style = b.dataset.style;
+      syncAdvSettingsUI();
+    };
+  });
+
+  $("advLoopCheck").onchange = () => {
+    state.adv.loop = $("advLoopCheck").checked;
+    syncAdvSettingsUI();
+  };
+
+  document.querySelectorAll("#loopModeSegment .seg-btn").forEach((b) => {
+    b.onclick = () => {
+      state.adv.loop_mode = b.dataset.loopmode;
+      syncAdvSettingsUI();
+    };
+  });
+
+  document.querySelectorAll("#speedModeSegment .seg-btn").forEach((b) => {
+    b.onclick = () => {
+      state.adv.speed_mode = b.dataset.speedmode;
+      syncAdvSettingsUI();
+    };
+  });
+
+  $("advSpeedPresetSelect").onchange = () => {
+    const val = Number($("advSpeedPresetSelect").value);
+    if (val > 0) {
+      state.adv.speed_kmh = val;
+      syncAdvSettingsUI();
+    }
+    $("advSpeedPresetSelect").value = "";
+  };
+
+  $("speedMinusBtn").onclick = () => {
+    state.adv.speed_kmh = Math.max(1.0, Number((state.adv.speed_kmh - 1.0).toFixed(1)));
+    syncAdvSettingsUI();
+  };
+
+  $("speedPlusBtn").onclick = () => {
+    state.adv.speed_kmh = Math.min(200.0, Number((state.adv.speed_kmh + 1.0).toFixed(1)));
+    syncAdvSettingsUI();
+  };
+
+  // ---------- Filter / Sort / Import / Export ----------
+  $("favSearchInput").addEventListener("input", renderFavorites);
+  $("histSearchInput").addEventListener("input", renderHistory);
+
+  $("sortFavsBtn").onclick = () => {
+    state.favSortAsc = !state.favSortAsc;
+    renderFavorites();
+  };
+
+  $("sortRoutesBtn").onclick = () => {
+    state.routeSortAsc = !state.routeSortAsc;
+    renderRoutes();
+  };
+
+  $("exportFavsBtn").onclick = async () => {
+    await nativeCall("copyToClipboard", { text: JSON.stringify(state.favorites, null, 2) });
+    showToast("Đã chép JSON Yêu thích vào Clipboard.");
+  };
+
+  $("importFavsBtn").onclick = async () => {
+    const raw = prompt("Dán JSON danh sách Yêu thích ([{name, lat, lon, note}]):");
+    if (!raw) return;
+    try {
+      const arr = JSON.parse(raw);
+      if (!Array.isArray(arr)) throw new Error("JSON phải là mảng.");
+      for (const item of arr) {
+        if (item.name && Number.isFinite(Number(item.lat)) && Number.isFinite(Number(item.lon))) {
+          await nativeCall("addFavorite", {
+            name: String(item.name),
+            lat: Number(item.lat),
+            lon: Number(item.lon),
+            note: String(item.note || ""),
+          });
+        }
+      }
+      loadAllData();
+      showToast("Đã nhập Yêu thích.");
+    } catch (err) {
+      showToast(`Lỗi JSON: ${err.message}`, true);
+    }
+  };
+
+  $("exportRoutesBtn").onclick = async () => {
+    await nativeCall("copyToClipboard", { text: JSON.stringify(state.routes, null, 2) });
+    showToast("Đã chép JSON Lộ trình vào Clipboard.");
+  };
+
+  $("importGpxBtn").onclick = () => $("gpxFileInput").click();
+  $("importRoutesBtn").onclick = () => $("gpxFileInput").click();
+
+  $("gpxFileInput").onchange = async () => {
+    const file = $("gpxFileInput").files?.[0];
+    $("gpxFileInput").value = "";
+    if (!file) return;
+    try {
       const text = await file.text();
+      if (file.name.toLowerCase().endsWith(".json") || text.trim().startsWith("[")) {
+        const arr = JSON.parse(text);
+        if (!Array.isArray(arr)) throw new Error("JSON lộ trình không hợp lệ.");
+        for (const rt of arr) {
+          if (Array.isArray(rt.points) && rt.points.length >= 2) {
+            await nativeCall("saveRoute", {
+              name: rt.name || file.name,
+              points: rt.points,
+              execution_style: rt.execution_style || "point_to_point",
+              loop: Boolean(rt.loop),
+              loop_mode: rt.loop_mode || "continuous",
+              stop_after_arrival_sec: Number(rt.stop_after_arrival_sec || 0),
+              speed_mode: rt.speed_mode || "constant",
+              speed_kmh: Number(rt.speed_kmh || 19.0),
+            });
+          }
+        }
+        await loadAllData();
+        showToast("Đã nhập lộ trình JSON.");
+        return;
+      }
+
       const doc = new DOMParser().parseFromString(text, "application/xml");
       const pts = [];
       for (const tag of ["trkpt", "rtept", "wpt"]) {
@@ -589,27 +1177,29 @@
           break;
         }
       }
-      if (!pts.length) throw new Error("Không tìm thấy tọa độ trong file GPX.");
-      state.waypoints = pts;
-      renderWaypoints();
-      map.panTo([pts[0].lat, pts[0].lon]);
       if (pts.length === 1) {
         await teleport(pts[0].lat, pts[0].lon, "wgs84", file.name);
-      } else {
-        const s = await nativeCall("startRoute", {
-          points: pts,
-          speed_mps: Number($("speedInput").value),
-          loop: $("loopRouteCheck").checked,
-          drift_meters: Number($("driftSlider").value),
-        });
-        renderStatus(s);
+        return;
       }
-      showToast("Đã nạp và chạy GPX.");
+      if (pts.length < 2) throw new Error("File GPX không đủ tọa độ.");
+
+      const saved = await nativeCall("saveRoute", {
+        name: file.name.replace(/\.gpx$/i, ""),
+        points: pts,
+        execution_style: "point_to_point",
+        loop: false,
+        loop_mode: "continuous",
+        stop_after_arrival_sec: 0,
+        speed_mode: "constant",
+        speed_kmh: 19.0,
+      });
+      await loadAllData();
+      if (saved.route) await runSavedRoute(saved.route);
     } catch (err) {
       showToast(err.message, true);
     }
   };
 
-  loadSaved();
+  loadAllData();
   refreshStatus();
 })();

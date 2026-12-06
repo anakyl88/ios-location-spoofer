@@ -5,9 +5,9 @@ struct SpooferApp: App {
     var body: some Scene {
         WindowGroup {
             WebBridgeView()
-                .ignoresSafeArea(.container, edges: .bottom)
-                .background(Color(red: 11 / 255, green: 17 / 255, blue: 32 / 255).ignoresSafeArea())
-                .preferredColorScheme(.dark)
+                .ignoresSafeArea()
+                .background(Color(red: 242 / 255, green: 244 / 255, blue: 248 / 255).ignoresSafeArea())
+                .preferredColorScheme(.light)
         }
     }
 }

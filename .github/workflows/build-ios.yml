@@ -42,7 +42,14 @@ jobs:
           rm -rf dist_ios
           mkdir -p dist_ios/Payload
           cp -r ios-app/build/Build/Products/Release-iphoneos/iOSLocationSpoofer.app dist_ios/Payload/
-          ldid -Sios-app/entitlements.plist dist_ios/Payload/iOSLocationSpoofer.app/iOSLocationSpoofer
+          APP_DIR="dist_ios/Payload/iOSLocationSpoofer.app"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIcons" "$APP_DIR/Info.plist"
+          ls -la "$APP_DIR"
+          if [ ! -f "$APP_DIR/Assets.car" ] && ! ls "$APP_DIR"/AppIcon*.png >/dev/null 2>&1; then
+            echo "ERROR: Missing compiled Assets.car or AppIcon PNGs inside .app bundle" >&2
+            exit 1
+          fi
+          ldid -Sios-app/entitlements.plist "$APP_DIR/iOSLocationSpoofer"
           (cd dist_ios && zip -qr ../iOSLocationSpoofer.tipa Payload)
           cp iOSLocationSpoofer.tipa iOSLocationSpoofer.ipa
 
